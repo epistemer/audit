@@ -1,0 +1,299 @@
+package audit_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/epistemer/audit"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// database returns a pool on a schema of its own holding audit.Schema. The
+// tests need PostgreSQL: AUDIT_TEST_DSN names it, and without it they skip.
+func database(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn := os.Getenv("AUDIT_TEST_DSN")
+	if dsn == "" {
+		t.Skip("AUDIT_TEST_DSN is not set")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	schema := fmt.Sprintf("audit_test_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(ctx, "create schema "+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c, err := pgx.Connect(context.Background(), dsn)
+		if err == nil {
+			c.Exec(context.Background(), "drop schema "+schema+" cascade")
+			c.Close(context.Background())
+		}
+	})
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, audit.Schema); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+func inTx(t *testing.T, pool *pgxpool.Pool, f func(tx pgx.Tx) error) error {
+	t.Helper()
+	return pgx.BeginFunc(context.Background(), pool, f)
+}
+
+func count(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), "select count(*) from audit_trail").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+var closeAccount = audit.Record{
+	Actor:   audit.Actor{Kind: "staff", ID: "42"},
+	Action:  "account.close",
+	Subject: audit.Subject{Type: "account", ID: "7"},
+	Before:  map[string]string{"state": "open", "balance": "10.50"},
+	After:   map[string]string{"state": "closed", "balance": "0.00"},
+	Reason:  "asked by the holder",
+}
+
+func TestCommitsWithTheChange(t *testing.T) {
+	pool := database(t)
+	ctx := context.Background()
+	trail, err := audit.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, closeAccount) }); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, pool); n != 1 {
+		t.Fatalf("after a commit: %d lines, want 1", n)
+	}
+
+	rolledBack := errors.New("the change failed")
+	err = inTx(t, pool, func(tx pgx.Tx) error {
+		if err := trail.Record(ctx, tx, closeAccount); err != nil {
+			return err
+		}
+		return rolledBack
+	})
+	if !errors.Is(err, rolledBack) {
+		t.Fatal(err)
+	}
+	if n := count(t, pool); n != 1 {
+		t.Fatalf("after a rollback: %d lines, want still 1", n)
+	}
+
+	lines, next, err := trail.BySubject(ctx, pool, closeAccount.Subject, audit.Page{})
+	if err != nil || next != nil || len(lines) != 1 {
+		t.Fatalf("BySubject = %d lines, next %v, %v", len(lines), next, err)
+	}
+	got := lines[0]
+	if got.Actor != closeAccount.Actor || got.Action != closeAccount.Action ||
+		got.Subject != closeAccount.Subject || got.Reason != closeAccount.Reason ||
+		got.Before["balance"] != "10.50" || got.After["state"] != "closed" || got.At.IsZero() {
+		t.Fatalf("line = %+v", got)
+	}
+}
+
+func TestAppendOnly(t *testing.T) {
+	pool := database(t)
+	ctx := context.Background()
+	trail, _ := audit.New()
+	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, closeAccount) }); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		"update audit_trail set reason = 'changed'",
+		"delete from audit_trail",
+		"truncate audit_trail",
+	} {
+		_, err := pool.Exec(ctx, sql)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "AU001" {
+			t.Errorf("%s: %v, want SQLSTATE AU001", sql, err)
+		}
+	}
+	if n := count(t, pool); n != 1 {
+		t.Fatalf("%d lines, want 1", n)
+	}
+}
+
+func TestPersonalFieldsAreHashed(t *testing.T) {
+	pool := database(t)
+	ctx := context.Background()
+	key := make([]byte, 32)
+	rand.Read(key)
+	trail, err := audit.New(audit.WithPersonal("k1", key, "phone", "email"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := audit.Record{
+		Actor:   audit.Actor{Kind: "user", ID: "u1"},
+		Action:  "profile.change",
+		Subject: audit.Subject{Type: "user", ID: "u1"},
+		Before:  map[string]string{"phone": "+15550100", "city": "Springfield"},
+		After:   map[string]string{"phone": "+15550199", "city": "Springfield"},
+	}
+	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, r) }); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := pool.QueryRow(ctx, "select before::text || after::text from audit_trail").Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw, "5550100") || strings.Contains(raw, "5550199") {
+		t.Fatalf("a personal value is stored in the clear: %s", raw)
+	}
+	if !strings.Contains(raw, "Springfield") {
+		t.Fatalf("a field that isn't personal was changed: %s", raw)
+	}
+	lines, _, err := trail.ByActor(ctx, pool, r.Actor, audit.Page{})
+	if err != nil || len(lines) != 1 {
+		t.Fatal(len(lines), err)
+	}
+	want, _ := trail.Hash("+15550100")
+	if lines[0].Before["phone"] != want || !strings.HasPrefix(want, "k1:") {
+		t.Fatalf("before phone = %q, Hash = %q", lines[0].Before["phone"], want)
+	}
+	if other, _ := trail.Hash("+15550199"); other == want {
+		t.Fatal("two values hash alike")
+	}
+	// Another key gives another hash: the hash depends on the key.
+	key2 := bytes.Repeat([]byte{1}, 32)
+	trail2, _ := audit.New(audit.WithPersonal("k2", key2, "phone"))
+	if h, _ := trail2.Hash("+15550100"); h == want || strings.TrimPrefix(h, "k2:") == strings.TrimPrefix(want, "k1:") {
+		t.Fatal("the hash does not depend on the key")
+	}
+}
+
+func TestPages(t *testing.T) {
+	pool := database(t)
+	ctx := context.Background()
+	trail, _ := audit.New()
+	staff := audit.Actor{Kind: "staff", ID: "1"}
+	other := audit.Actor{Kind: "staff", ID: "2"}
+	acct := audit.Subject{Type: "account", ID: "9"}
+	err := inTx(t, pool, func(tx pgx.Tx) error {
+		for i := range 5 {
+			r := audit.Record{Actor: staff, Action: fmt.Sprintf("account.step%d", i), Subject: acct}
+			if err := trail.Record(ctx, tx, r); err != nil {
+				return err
+			}
+		}
+		return trail.Record(ctx, tx, audit.Record{Actor: other, Action: "account.open", Subject: audit.Subject{Type: "account", ID: "10"}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actions []string
+	p := &audit.Page{Limit: 2}
+	for p != nil {
+		var lines []audit.Line
+		lines, p, err = trail.BySubject(ctx, pool, acct, *p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(lines) > 2 {
+			t.Fatalf("a page of %d lines, limit 2", len(lines))
+		}
+		for _, l := range lines {
+			actions = append(actions, l.Action)
+		}
+	}
+	if got := strings.Join(actions, " "); got != "account.step4 account.step3 account.step2 account.step1 account.step0" {
+		t.Fatalf("pages = %s", got)
+	}
+	lines, next, err := trail.ByActor(ctx, pool, other, audit.Page{})
+	if err != nil || next != nil || len(lines) != 1 || lines[0].Subject.ID != "10" {
+		t.Fatalf("ByActor = %+v, %v, %v", lines, next, err)
+	}
+	// A transaction reads the trail it is writing.
+	err = inTx(t, pool, func(tx pgx.Tx) error {
+		lines, _, err := trail.ByActor(ctx, tx, staff, audit.Page{Limit: 1})
+		if err == nil && len(lines) != 1 {
+			err = fmt.Errorf("%d lines in a transaction", len(lines))
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClockAndEmptyValues(t *testing.T) {
+	pool := database(t)
+	ctx := context.Background()
+	at := time.Date(2026, 3, 1, 9, 30, 0, 0, time.UTC)
+	trail, err := audit.New(audit.WithClock(func() time.Time { return at }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := audit.Record{Actor: audit.Actor{Kind: "system"}, Action: "setting.read", Subject: audit.Subject{Type: "settings"}}
+	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, opened) }); err != nil {
+		t.Fatal(err)
+	}
+	lines, _, err := trail.ByActor(ctx, pool, opened.Actor, audit.Page{})
+	if err != nil || len(lines) != 1 {
+		t.Fatal(len(lines), err)
+	}
+	l := lines[0]
+	if !l.At.Equal(at) || l.Before != nil || l.After != nil || l.Actor.ID != "" || l.Subject.ID != "" {
+		t.Fatalf("line = %+v", l)
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	ctx := context.Background()
+	trail, _ := audit.New()
+	for _, r := range []audit.Record{
+		{Action: "a.b", Subject: audit.Subject{Type: "a"}},
+		{Actor: audit.Actor{Kind: "staff"}, Subject: audit.Subject{Type: "a"}},
+		{Actor: audit.Actor{Kind: "staff"}, Action: "a.b"},
+	} {
+		// The record is refused before the transaction is used.
+		if err := trail.Record(ctx, nil, r); err == nil {
+			t.Errorf("%+v: no error", r)
+		}
+	}
+	if _, err := trail.Hash("x"); !errors.Is(err, audit.ErrNoKey) {
+		t.Errorf("Hash without a key: %v", err)
+	}
+	key := make([]byte, 32)
+	for name, o := range map[string]audit.Option{
+		"empty key id":    audit.WithPersonal("", key, "phone"),
+		"colon in key id": audit.WithPersonal("k:1", key, "phone"),
+		"short key":       audit.WithPersonal("k1", key[:31], "phone"),
+		"no field":        audit.WithPersonal("k1", key),
+		"no clock":        audit.WithClock(nil),
+	} {
+		if _, err := audit.New(o); err == nil {
+			t.Errorf("%s: New accepted it", name)
+		}
+	}
+}

@@ -1,0 +1,273 @@
+// Package audit keeps an app's audit trail: who did what to which record,
+// when and why, with the values before and after.
+//
+// A line is written in the app's own PostgreSQL transaction, so it commits
+// with the change it describes: a change that rolls back leaves no line, and
+// one that commits always has one. The trail can only be added to: the
+// package has no way to change or remove a line, and Schema's triggers
+// refuse one.
+//
+// A field that holds personal data is kept out of the trail in the clear: it
+// is stored as a keyed hash (WithPersonal), so the trail can be kept for
+// longer than the personal data it mentions.
+//
+//	trail, err := audit.New(audit.WithPersonal("k1", key, "phone", "email"))
+//	…
+//	err = trail.Record(ctx, tx, audit.Record{
+//		Actor:   audit.Actor{Kind: "staff", ID: "42"},
+//		Action:  "account.close",
+//		Subject: audit.Subject{Type: "account", ID: "7"},
+//		Before:  map[string]string{"state": "open"},
+//		After:   map[string]string{"state": "closed"},
+//		Reason:  "asked by the holder",
+//	})
+//
+// Other packages that change records in the app's transaction (a second
+// approval, a change of power) declare a recorder of their own; the app
+// writes their events here, in the same transaction (neozp ADR 0003).
+package audit
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Actor is who did something: its kind, such as "staff", "user", "job" or
+// "system", and its id within that kind. An actor with no id of its own,
+// such as the system, leaves ID empty.
+type Actor struct {
+	Kind string
+	ID   string
+}
+
+// Subject is the record something was done to: its type, such as
+// "account", and its id. A subject that is the whole app, such as a global
+// setting, leaves ID empty.
+type Subject struct {
+	Type string
+	ID   string
+}
+
+// Record is what an app writes: one thing done to one subject.
+//
+// Before and After are small maps of the fields that changed, as text, so a
+// decimal stays exact. Either may be nil: nil Before for a record created,
+// nil After for one removed, both nil for an act that changes no field
+// (a record opened by staff). Action, the ids and Reason are stored in the
+// clear: put no personal data in them.
+type Record struct {
+	Actor   Actor
+	Action  string // such as "account.close"
+	Subject Subject
+	Before  map[string]string
+	After   map[string]string
+	Reason  string
+}
+
+// Line is a Record as the trail keeps it. Personal fields hold their hash.
+type Line struct {
+	ID int64 // grows with each line written
+	At time.Time
+	Record
+}
+
+// Trail writes and reads the trail. It holds no connection: each call takes
+// the transaction or the pool it runs on. It is safe for concurrent use.
+type Trail struct {
+	now      func() time.Time
+	keyID    string
+	key      []byte
+	personal map[string]bool
+}
+
+// Option configures New.
+type Option func(*Trail) error
+
+// New returns a Trail.
+func New(opts ...Option) (*Trail, error) {
+	t := &Trail{}
+	for _, o := range opts {
+		if err := o(t); err != nil {
+			return nil, err
+		}
+	}
+	return t, nil
+}
+
+// WithClock makes each line's time now(). Without it a line takes the time
+// its transaction started, as PostgreSQL's now() gives it.
+func WithClock(now func() time.Time) Option {
+	return func(t *Trail) error {
+		if now == nil {
+			return errors.New("audit: WithClock needs a clock")
+		}
+		t.now = now
+		return nil
+	}
+}
+
+// WithPersonal names the fields of Before and After that hold personal data.
+// Their values are stored as an HMAC-SHA-256 of the value under key, never in
+// the clear, written as keyID, a colon and the MAC in unpadded base64url.
+// Equal values give equal hashes, so a value can still be found (Hash), and
+// once the key is destroyed no hash can be tied to a value again.
+//
+// key is at least 32 bytes, such as a cfgx Secret. keyID names it in each
+// hash, so a later key can be told apart from this one; it is not empty and
+// holds no colon. The key is never logged or stored.
+func WithPersonal(keyID string, key []byte, fields ...string) Option {
+	return func(t *Trail) error {
+		switch {
+		case keyID == "" || strings.Contains(keyID, ":"):
+			return fmt.Errorf("audit: key id %q is empty or holds a colon", keyID)
+		case len(key) < 32:
+			return errors.New("audit: the personal-data key is shorter than 32 bytes")
+		case len(fields) == 0:
+			return errors.New("audit: WithPersonal names no field")
+		}
+		t.keyID, t.key = keyID, append([]byte(nil), key...)
+		t.personal = make(map[string]bool, len(fields))
+		for _, f := range fields {
+			t.personal[f] = true
+		}
+		return nil
+	}
+}
+
+// ErrNoKey is Hash's error on a Trail made without WithPersonal.
+var ErrNoKey = errors.New("audit: no personal-data key (WithPersonal)")
+
+// Hash returns what a personal field holding value is stored as, so lines
+// that mention a value can be found.
+func (t *Trail) Hash(value string) (string, error) {
+	if t.key == nil {
+		return "", ErrNoKey
+	}
+	m := hmac.New(sha256.New, t.key)
+	m.Write([]byte(value))
+	return t.keyID + ":" + base64.RawURLEncoding.EncodeToString(m.Sum(nil)), nil
+}
+
+// Record adds r to the trail in tx, the transaction that makes the change r
+// describes. It refuses a record with no actor kind, action or subject type.
+func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
+	switch {
+	case r.Actor.Kind == "":
+		return errors.New("audit: a record needs an actor kind")
+	case r.Action == "":
+		return errors.New("audit: a record needs an action")
+	case r.Subject.Type == "":
+		return errors.New("audit: a record needs a subject type")
+	}
+	before, err := t.encode(r.Before)
+	if err != nil {
+		return err
+	}
+	after, err := t.encode(r.After)
+	if err != nil {
+		return err
+	}
+	var at any
+	if t.now != nil {
+		at = t.now()
+	}
+	_, err = tx.Exec(ctx, `insert into audit_trail
+		(at, actor_kind, actor_id, action, subject_type, subject_id, before, after, reason)
+		values (coalesce($1::timestamptz, now()), $2, $3, $4, $5, $6, $7, $8, $9)`,
+		at, r.Actor.Kind, r.Actor.ID, r.Action, r.Subject.Type, r.Subject.ID, before, after, r.Reason)
+	if err != nil {
+		return fmt.Errorf("audit: record %s: %w", r.Action, err)
+	}
+	return nil
+}
+
+// encode is the JSON of m with personal fields hashed, or nil for nil.
+func (t *Trail) encode(m map[string]string) ([]byte, error) {
+	if m == nil {
+		return nil, nil
+	}
+	if len(t.personal) > 0 {
+		hashed := make(map[string]string, len(m))
+		for k, v := range m {
+			if t.personal[k] {
+				h, err := t.Hash(v)
+				if err != nil {
+					return nil, err
+				}
+				v = h
+			}
+			hashed[k] = v
+		}
+		m = hashed
+	}
+	return json.Marshal(m)
+}
+
+// Querier runs a query: a pgx.Tx, a *pgxpool.Pool or a *pgx.Conn.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// Page asks for lines, newest first. Before is the id the page starts
+// below; zero starts at the newest line. Limit is at most 500; zero is 50.
+type Page struct {
+	Before int64
+	Limit  int
+}
+
+// BySubject returns a page of the lines about s, newest first, and the page
+// after it, or nil when there is none.
+func (t *Trail) BySubject(ctx context.Context, q Querier, s Subject, p Page) ([]Line, *Page, error) {
+	return t.page(ctx, q, "subject_type = $1 and subject_id = $2", s.Type, s.ID, p)
+}
+
+// ByActor returns a page of the lines written for a, newest first, and the
+// page after it, or nil when there is none.
+func (t *Trail) ByActor(ctx context.Context, q Querier, a Actor, p Page) ([]Line, *Page, error) {
+	return t.page(ctx, q, "actor_kind = $1 and actor_id = $2", a.Kind, a.ID, p)
+}
+
+const maxLimit = 500
+
+func (t *Trail) page(ctx context.Context, q Querier, where, a, b string, p Page) ([]Line, *Page, error) {
+	limit := p.Limit
+	switch {
+	case limit <= 0:
+		limit = 50
+	case limit > maxLimit:
+		limit = maxLimit
+	}
+	before := p.Before
+	if before <= 0 {
+		before = 1<<63 - 1
+	}
+	rows, err := q.Query(ctx, `select id, at, actor_kind, actor_id, action, subject_type, subject_id,
+		before, after, reason from audit_trail
+		where `+where+` and id < $3 order by id desc limit $4`, a, b, before, limit+1)
+	if err != nil {
+		return nil, nil, fmt.Errorf("audit: read: %w", err)
+	}
+	lines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Line, error) {
+		var l Line
+		err := row.Scan(&l.ID, &l.At, &l.Actor.Kind, &l.Actor.ID, &l.Action,
+			&l.Subject.Type, &l.Subject.ID, &l.Before, &l.After, &l.Reason)
+		return l, err
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("audit: read: %w", err)
+	}
+	if len(lines) <= limit {
+		return lines, nil, nil
+	}
+	lines = lines[:limit]
+	return lines, &Page{Before: lines[limit-1].ID, Limit: p.Limit}, nil
+}

@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    # The names are main's required checks: Go 1.27.x (each os). The tests
+    # need PostgreSQL, which runs as a service on Linux only; elsewhere they
+    # skip and the build and vet still run.
+    name: Go ${{ matrix.go }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.27.x']
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+
+      - name: Start PostgreSQL 16
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          docker run -d --name pg -e POSTGRES_USER=audit -e POSTGRES_PASSWORD=ci-only \
+            -p 127.0.0.1:5432:5432 postgres:16-alpine
+          for i in $(seq 1 30); do docker exec pg pg_isready -U audit && break; sleep 2; done
+          echo "AUDIT_TEST_DSN=postgres://audit:ci-only@127.0.0.1:5432/audit?sslmode=disable" >> "$GITHUB_ENV"
+
+      - name: Check formatting (gofmt)
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Build
+        run: go build ./...
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run staticcheck
+        if: matrix.os == 'ubuntu-latest'
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
+      - name: Check go.mod is tidy
+        if: matrix.os == 'ubuntu-latest'
+        run: go mod tidy -diff
+
+      - name: Test
+        run: |
+          if [ "${{ matrix.os }}" = ubuntu-latest ] && [ -z "$AUDIT_TEST_DSN" ]; then
+            echo "AUDIT_TEST_DSN is missing on Linux"; exit 1
+          fi
+          go test -race ./...
