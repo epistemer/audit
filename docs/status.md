@@ -7,4 +7,6 @@
   triggers, personal fields as a keyed hash, reading by subject and by
   actor. Tested against PostgreSQL 16 (commit and rollback, the triggers,
   hashing, pages, the clock, refusals).
-- Next: epistemer's answers to ADR 0003 Q1 and Q2, then `v0.1.0`.
+- epistemer chose a new package, locked as drafted (ADR 0003 Q1, Q2), and
+  created this repository.
+- Next: `v0.1.0`, then the first app moves its own audit table onto it.

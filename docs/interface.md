@@ -3,7 +3,8 @@
 The contract of `github.com/epistemer/audit`. The reasons are
 [neozp ADR 0003](https://github.com/epistemer/neozp/blob/main/docs/adr/0003-audit-trail.md).
 
-**Status:** drafted on 2026-12-11; the lock is epistemer's (ADR 0003 Q2).
+**Status:** locked as drafted on 2026-12-11: epistemer chose the new package
+with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
 
 ## 1. Surface
 
