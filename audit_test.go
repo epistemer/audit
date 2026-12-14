@@ -275,6 +275,10 @@ func TestRefusals(t *testing.T) {
 		{Action: "a.b", Subject: audit.Subject{Type: "a"}},
 		{Actor: audit.Actor{Kind: "staff"}, Subject: audit.Subject{Type: "a"}},
 		{Actor: audit.Actor{Kind: "staff"}, Action: "a.b"},
+		{Actor: audit.Actor{Kind: "staff"}, Action: "a.b", Subject: audit.Subject{Type: "a"}, Reason: "x\x00y"},
+		{Actor: audit.Actor{Kind: "staff"}, Action: "a.b", Subject: audit.Subject{Type: "a"}, After: map[string]string{"name": "\xff"}},
+		{Actor: audit.Actor{Kind: "staff"}, Action: "a.b", Subject: audit.Subject{Type: "a"}, Before: map[string]string{"na\x00me": "x"}},
+		{Actor: audit.Actor{Kind: "st\xffaff"}, Action: "a.b", Subject: audit.Subject{Type: "a"}},
 	} {
 		// The record is refused before the transaction is used.
 		if err := trail.Record(ctx, nil, r); err == nil {
@@ -294,6 +298,34 @@ func TestRefusals(t *testing.T) {
 	} {
 		if _, err := audit.New(o); err == nil {
 			t.Errorf("%s: New accepted it", name)
+		}
+	}
+	// A second WithPersonal would leave the first one's fields in the clear.
+	if _, err := audit.New(audit.WithPersonal("k1", key, "phone"), audit.WithPersonal("k1", key, "email")); err == nil {
+		t.Error("New accepted WithPersonal twice")
+	}
+}
+
+func TestPageLimitIsClamped(t *testing.T) {
+	pool := database(t)
+	ctx := context.Background()
+	trail, _ := audit.New()
+	acct := audit.Subject{Type: "account", ID: "1"}
+	err := inTx(t, pool, func(tx pgx.Tx) error {
+		for range 502 {
+			if err := trail.Record(ctx, tx, audit.Record{Actor: audit.Actor{Kind: "system"}, Action: "account.touch", Subject: acct}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ asked, got int }{{0, 50}, {-1, 50}, {1000, 500}, {7, 7}} {
+		lines, next, err := trail.BySubject(ctx, pool, acct, audit.Page{Limit: c.asked})
+		if err != nil || len(lines) != c.got || next == nil || next.Limit != c.got {
+			t.Errorf("Limit %d: %d lines, next %+v, %v; want %d lines and the next page's Limit %d", c.asked, len(lines), next, err, c.got, c.got)
 		}
 	}
 }

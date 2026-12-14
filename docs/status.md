@@ -9,4 +9,12 @@
   hashing, pages, the clock, refusals).
 - epistemer chose a new package, locked as drafted (ADR 0003 Q1, Q2), and
   created this repository.
-- Next: `v0.1.0`, then the first app moves its own audit table onto it.
+- zaynpay moved its stand-in audit table onto this package.
+
+## 2026-12-14
+
+- A cross-model review of the merged code found that a second
+  `WithPersonal` left the first one's fields in the clear: `New` now
+  refuses it. `Record` refuses strings PostgreSQL can't store, the next
+  page carries the limit used, and the docs name the triggers' limits.
+- The changelog dates `v0.1.0`; the tag follows this change.

@@ -6,9 +6,12 @@ package audit
 // D17); it is also sqlc's schema for the table, if the app reads it itself.
 //
 // The triggers raise SQLSTATE AU001. They guard against a mistake in the
-// app's code, not against the database's owner, who can drop a trigger. To
-// guard against that too, revoke UPDATE, DELETE and TRUNCATE on audit_trail
-// from the role the app connects as.
+// app's code, not against the database's owner, who can drop a trigger or
+// set session_replication_role to replica, which skips them. To guard
+// against that too, revoke UPDATE, DELETE and TRUNCATE on audit_trail from
+// the role the app connects as. The update and delete trigger runs for each
+// row, so an UPDATE or DELETE that matches no row succeeds: it changed
+// nothing.
 //
 // The down migration is:
 //

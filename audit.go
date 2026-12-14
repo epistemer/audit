@@ -39,6 +39,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"strconv"
+	"unicode/utf8"
 )
 
 // Actor is who did something: its kind, such as "staff", "user", "job" or
@@ -124,9 +126,13 @@ func WithClock(now func() time.Time) Option {
 // key is at least 32 bytes, such as a cfgx Secret. keyID names it in each
 // hash, so a later key can be told apart from this one; it is not empty and
 // holds no colon. The key is never logged or stored.
+//
+// New refuses a second WithPersonal: name every personal field in one.
 func WithPersonal(keyID string, key []byte, fields ...string) Option {
 	return func(t *Trail) error {
 		switch {
+		case t.key != nil:
+			return errors.New("audit: WithPersonal given twice; name every personal field in one")
 		case keyID == "" || strings.Contains(keyID, ":"):
 			return fmt.Errorf("audit: key id %q is empty or holds a colon", keyID)
 		case len(key) < 32:
@@ -158,7 +164,9 @@ func (t *Trail) Hash(value string) (string, error) {
 }
 
 // Record adds r to the trail in tx, the transaction that makes the change r
-// describes. It refuses a record with no actor kind, action or subject type.
+// describes. It refuses a record with no actor kind, action or subject type,
+// and one with a string that isn't valid UTF-8 or holds a NUL byte, which
+// PostgreSQL can't store; it refuses before it touches tx.
 func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 	switch {
 	case r.Actor.Kind == "":
@@ -167,6 +175,9 @@ func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 		return errors.New("audit: a record needs an action")
 	case r.Subject.Type == "":
 		return errors.New("audit: a record needs a subject type")
+	}
+	if err := r.storable(); err != nil {
+		return fmt.Errorf("audit: record %s: %w", r.Action, err)
 	}
 	before, err := t.encode(r.Before)
 	if err != nil {
@@ -186,6 +197,40 @@ func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 		at, r.Actor.Kind, r.Actor.ID, r.Action, r.Subject.Type, r.Subject.ID, before, after, r.Reason)
 	if err != nil {
 		return fmt.Errorf("audit: record %s: %w", r.Action, err)
+	}
+	return nil
+}
+
+// storable refuses a string PostgreSQL can't store as given: one that isn't
+// valid UTF-8 (JSON would replace its bytes without a word) or holds a NUL
+// (text refuses it and the caller's transaction would abort).
+func (r Record) storable() error {
+	check := func(what, s string) error {
+		switch {
+		case !utf8.ValidString(s):
+			return fmt.Errorf("%s isn't valid UTF-8", what)
+		case strings.IndexByte(s, 0) >= 0:
+			return fmt.Errorf("%s holds a NUL byte", what)
+		}
+		return nil
+	}
+	for what, s := range map[string]string{
+		"the actor kind": r.Actor.Kind, "the actor id": r.Actor.ID, "the action": r.Action,
+		"the subject type": r.Subject.Type, "the subject id": r.Subject.ID, "the reason": r.Reason,
+	} {
+		if err := check(what, s); err != nil {
+			return err
+		}
+	}
+	for side, m := range map[string]map[string]string{"Before": r.Before, "After": r.After} {
+		for k, v := range m {
+			if err := check(side+"'s field name "+strconv.Quote(k), k); err != nil {
+				return err
+			}
+			if err := check(side+"["+strconv.Quote(k)+"]", v); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -219,6 +264,11 @@ type Querier interface {
 
 // Page asks for lines, newest first. Before is the id the page starts
 // below; zero starts at the newest line. Limit is at most 500; zero is 50.
+//
+// Ids come from an identity column, so a transaction that took an id and
+// commits after a page was read can add a line below that page's start: a
+// reader that pages while lines are being written may miss it. A line is
+// never lost from the table, only from that walk through it.
 type Page struct {
 	Before int64
 	Limit  int
@@ -269,5 +319,5 @@ func (t *Trail) page(ctx context.Context, q Querier, where, a, b string, p Page)
 		return lines, nil, nil
 	}
 	lines = lines[:limit]
-	return lines, &Page{Before: lines[limit-1].ID, Limit: p.Limit}, nil
+	return lines, &Page{Before: lines[limit-1].ID, Limit: limit}, nil
 }
