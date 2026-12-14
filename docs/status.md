@@ -13,4 +13,8 @@
 
 ## 2026-12-12
 
+- A cross-model review of the merged code found that a second
+  `WithPersonal` left the first one's fields in the clear: `New` now
+  refuses it. `Record` refuses strings PostgreSQL can't store, the next
+  page carries the limit used, and the docs name the triggers' limits.
 - The changelog dates `v0.1.0`; the tag follows this change.

@@ -11,5 +11,6 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - The audit trail: `Schema`, `Trail` with `Record`, `Hash`, `BySubject` and
   `ByActor`, and the options `WithClock` and `WithPersonal` (neozp ADR 0003).
 
+
 [Unreleased]: https://github.com/epistemer/audit/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/epistemer/audit/releases/tag/v0.1.0

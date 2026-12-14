@@ -27,13 +27,20 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
 1. `Record` writes through the `pgx.Tx` it is given and nothing else: the line
    commits or rolls back with that transaction.
 2. Nothing in the package changes or removes a line. With `Schema` applied,
-   an `UPDATE`, `DELETE` or `TRUNCATE` of `audit_trail` fails with `AU001`.
+   an `UPDATE` or `DELETE` that matches a row of `audit_trail`, or a
+   `TRUNCATE`, fails with `AU001`. The triggers don't hold against the
+   database's owner, who can drop them or set `session_replication_role` to
+   `replica`; revoking the rights from the app's role does.
 3. A field named in `WithPersonal` never reaches the database in the clear,
    in `Before` or `After`. `Action`, the ids and `Reason` are stored as given.
+   `New` refuses a second `WithPersonal`, so no field set replaces another.
 4. `Record` refuses a record with no actor kind, no action or no subject type,
-   before it touches the transaction.
-5. Pages are ordered by `ID`, newest first; `Limit` is 50 when zero and at
-   most 500.
+   or with a string that isn't valid UTF-8 or holds a NUL byte, before it
+   touches the transaction.
+5. Pages are ordered by `ID`, newest first; `Limit` is 50 when zero or less
+   and at most 500, and the next page carries the limit used. A line whose
+   transaction commits after a page was read, with a lower id than that
+   page's start, is missed by that walk, not lost from the table.
 
 ## 3. Amendments
 
