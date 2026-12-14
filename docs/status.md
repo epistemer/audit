@@ -11,7 +11,7 @@
   created this repository.
 - zaynpay moved its stand-in audit table onto this package.
 
-## 2026-12-12
+## 2026-12-14
 
 - A cross-model review of the merged code found that a second
   `WithPersonal` left the first one's fields in the clear: `New` now
