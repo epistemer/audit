@@ -11,7 +11,8 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
 | Identifier | What it is |
 |---|---|
 | `Schema` | the SQL for the app's migration: table `audit_trail`, indexes by subject and by actor, triggers that refuse an update, delete or truncate (SQLSTATE `AU001`) |
-| `Actor{Kind, ID}`, `Subject{Type, ID}` | who did it and to what; ids are text, empty for the system or the whole app |
+| `Action`, `ActorKind`, `SubjectType` | declared names (amendment 2): `DeclareAction`, `DeclareActorKind`, `DeclareSubjectType`; `Actions`, `ActorKinds`, `SubjectTypes`; `LookupAction`, `LookupActorKind`, `LookupSubjectType`; each has `Name`, `String`, `IsZero`, `MarshalText` |
+| `Actor{Kind ActorKind, ID}`, `Subject{Type SubjectType, ID}`, `ActorKind.Of(id)`, `SubjectType.Of(id)` | who did it and to what; ids are text, empty for the system or the whole app |
 | `Record` | actor, action, subject, `Before` and `After` (maps of text, either may be nil), reason |
 | `Line` | a `Record` with its `ID` and `At` |
 | `New(opts...)`, `Option` | a `Trail`; it holds no connection |
@@ -37,7 +38,10 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
    `New` refuses a second `WithPersonal`, so no field set replaces another.
 4. `Record` refuses a record with no actor kind, no action or no subject type,
    or with a string that isn't valid UTF-8 or holds a NUL byte, before it
-   touches the transaction.
+   touches the transaction. An action, kind or type can only be made by its
+   `Declare` function (which panics on a bad or repeated name), by `Lookup`
+   of a declared name, or by reading the trail, so a misspelled one doesn't
+   compile.
 5. Pages, `List`'s included, are ordered by `ID`, newest first; `Limit` is 50 when zero or less
    and at most 500, and the next page carries the limit used. A line whose
    transaction commits after a page was read, with a lower id than that
@@ -69,3 +73,26 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
      migration, such as on `(action, id)` or `(at)`.
    - The caller passes the same `Filter` with each next page; `Page` does
      not carry it.
+
+2. **2026-12-16, declared names (breaking, v0.3.0).** epistemer's rule for
+   neozp is typed declarations with no magic strings, so a misspelling is
+   caught when the app builds, not in review. `Record.Action`,
+   `Filter.Action`, `Actor.Kind` and `Subject.Type` change from `string`
+   to `Action`, `ActorKind` and `SubjectType`: structs with an unexported
+   name, so an untyped string constant can't stand in for one. Defaults
+   taken, listed for epistemer:
+   - All three are typed, not only the action: a kind of actor or a type
+     of record is as easy to misspell.
+   - A name is 1 to 64 bytes of `a-z`, `0-9`, `.`, `_`, `-`, starting with
+     a letter. Each `Declare` panics on a bad name or on a name declared
+     twice, at init, like `http.HandleFunc`. The three sets are separate:
+     one word can be both a kind of actor and a type of record.
+   - `Actions`, `ActorKinds` and `SubjectTypes` list the declared names,
+     sorted, for a staff page's filter. `Lookup` turns a name from outside
+     the code (a query string) into a value only when it is declared; a
+     name that isn't comes back as the zero value with `false`.
+   - A `Line` read from the trail keeps the name as stored, declared in
+     this process or not, so an action an older release wrote still reads.
+   - Each type has `MarshalText` and no `UnmarshalText`, so a `Line`
+     encodes to JSON as the names, and only `Lookup` makes one from text.
+   - `Schema` and the stored text are unchanged; no migration.

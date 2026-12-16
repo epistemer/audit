@@ -11,12 +11,21 @@
 // is stored as a keyed hash (WithPersonal), so the trail can be kept for
 // longer than the personal data it mentions.
 //
+// The actions, the kinds of actor and the types of record are declared
+// once, so a misspelled one is a compile error:
+//
+//	var (
+//		Staff       = audit.DeclareActorKind("staff")
+//		Order       = audit.DeclareSubjectType("order")
+//		OrderCancel = audit.DeclareAction("order.cancel")
+//	)
+//
 //	trail, err := audit.New(audit.WithPersonal("k1", key, "phone", "email"))
 //	…
 //	err = trail.Record(ctx, tx, audit.Record{
-//		Actor:   audit.Actor{Kind: "staff", ID: "42"},
-//		Action:  "account.close",
-//		Subject: audit.Subject{Type: "account", ID: "7"},
+//		Actor:   Staff.Of("42"),
+//		Action:  OrderCancel,
+//		Subject: Order.Of("7"),
 //		Before:  map[string]string{"state": "open"},
 //		After:   map[string]string{"state": "closed"},
 //		Reason:  "asked by the holder",
@@ -43,19 +52,19 @@ import (
 	"unicode/utf8"
 )
 
-// Actor is who did something: its kind, such as "staff", "user", "job" or
-// "system", and its id within that kind. An actor with no id of its own,
-// such as the system, leaves ID empty.
+// Actor is who did something: its declared kind, such as staff, a customer,
+// a job or the system, and its id within that kind. An actor with no id of
+// its own, such as the system, leaves ID empty. ActorKind.Of makes one.
 type Actor struct {
-	Kind string
+	Kind ActorKind
 	ID   string
 }
 
-// Subject is the record something was done to: its type, such as
-// "account", and its id. A subject that is the whole app, such as a global
-// setting, leaves ID empty.
+// Subject is the record something was done to: its declared type, such as
+// an order, and its id. A subject that is the whole app, such as a global
+// setting, leaves ID empty. SubjectType.Of makes one.
 type Subject struct {
-	Type string
+	Type SubjectType
 	ID   string
 }
 
@@ -68,7 +77,7 @@ type Subject struct {
 // clear: put no personal data in them.
 type Record struct {
 	Actor   Actor
-	Action  string // such as "account.close"
+	Action  Action // declared with DeclareAction
 	Subject Subject
 	Before  map[string]string
 	After   map[string]string
@@ -169,11 +178,11 @@ func (t *Trail) Hash(value string) (string, error) {
 // PostgreSQL can't store; it refuses before it touches tx.
 func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 	switch {
-	case r.Actor.Kind == "":
+	case r.Actor.Kind.IsZero():
 		return errors.New("audit: a record needs an actor kind")
-	case r.Action == "":
+	case r.Action.IsZero():
 		return errors.New("audit: a record needs an action")
-	case r.Subject.Type == "":
+	case r.Subject.Type.IsZero():
 		return errors.New("audit: a record needs a subject type")
 	}
 	if err := r.storable(); err != nil {
@@ -194,7 +203,7 @@ func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 	_, err = tx.Exec(ctx, `insert into audit_trail
 		(at, actor_kind, actor_id, action, subject_type, subject_id, before, after, reason)
 		values (coalesce($1::timestamptz, now()), $2, $3, $4, $5, $6, $7, $8, $9)`,
-		at, r.Actor.Kind, r.Actor.ID, r.Action, r.Subject.Type, r.Subject.ID, before, after, r.Reason)
+		at, r.Actor.Kind.name, r.Actor.ID, r.Action.name, r.Subject.Type.name, r.Subject.ID, before, after, r.Reason)
 	if err != nil {
 		return fmt.Errorf("audit: record %s: %w", r.Action, err)
 	}
@@ -215,8 +224,7 @@ func (r Record) storable() error {
 		return nil
 	}
 	for what, s := range map[string]string{
-		"the actor kind": r.Actor.Kind, "the actor id": r.Actor.ID, "the action": r.Action,
-		"the subject type": r.Subject.Type, "the subject id": r.Subject.ID, "the reason": r.Reason,
+		"the actor id": r.Actor.ID, "the subject id": r.Subject.ID, "the reason": r.Reason,
 	} {
 		if err := check(what, s); err != nil {
 			return err
@@ -277,20 +285,20 @@ type Page struct {
 // BySubject returns a page of the lines about s, newest first, and the page
 // after it, or nil when there is none.
 func (t *Trail) BySubject(ctx context.Context, q Querier, s Subject, p Page) ([]Line, *Page, error) {
-	return t.page(ctx, q, []string{"subject_type = $%d", "subject_id = $%d"}, []any{s.Type, s.ID}, p)
+	return t.page(ctx, q, []string{"subject_type = $%d", "subject_id = $%d"}, []any{s.Type.name, s.ID}, p)
 }
 
 // ByActor returns a page of the lines written for a, newest first, and the
 // page after it, or nil when there is none.
 func (t *Trail) ByActor(ctx context.Context, q Querier, a Actor, p Page) ([]Line, *Page, error) {
-	return t.page(ctx, q, []string{"actor_kind = $%d", "actor_id = $%d"}, []any{a.Kind, a.ID}, p)
+	return t.page(ctx, q, []string{"actor_kind = $%d", "actor_id = $%d"}, []any{a.Kind.name, a.ID}, p)
 }
 
 // Filter narrows List. Each field left at its zero value matches every line,
 // and the fields that are set must all match.
 //
 // Actor and Subject match by kind (or type) alone when ID is empty, so
-// Actor{Kind: "staff"} matches every staff member's lines, and by both when
+// Actor{Kind: Staff} matches every staff member's lines, and by both when
 // ID is set. To read only the lines of an actor or subject with no id, such
 // as the system, use ByActor or BySubject. An ID without its Kind or Type is
 // refused.
@@ -301,7 +309,7 @@ func (t *Trail) ByActor(ctx context.Context, q Querier, a Actor, p Page) ([]Line
 type Filter struct {
 	Actor   Actor
 	Subject Subject
-	Action  string
+	Action  Action
 	From    time.Time
 	Until   time.Time
 }
@@ -325,35 +333,34 @@ func (t *Trail) List(ctx context.Context, q Querier, f Filter, p Page) ([]Line, 
 		args = append(args, arg)
 	}
 	switch {
-	case f.Actor.ID != "" && f.Actor.Kind == "":
+	case f.Actor.ID != "" && f.Actor.Kind.IsZero():
 		return nil, nil, errors.New("audit: a filter's actor id needs its kind")
-	case f.Subject.ID != "" && f.Subject.Type == "":
+	case f.Subject.ID != "" && f.Subject.Type.IsZero():
 		return nil, nil, errors.New("audit: a filter's subject id needs its type")
 	case !f.From.IsZero() && !f.Until.IsZero() && f.Until.Before(f.From):
 		return nil, nil, errors.New("audit: a filter's time range ends before it starts")
 	}
 	for what, s := range map[string]string{
-		"actor kind": f.Actor.Kind, "actor id": f.Actor.ID, "subject type": f.Subject.Type,
-		"subject id": f.Subject.ID, "action": f.Action,
+		"actor id": f.Actor.ID, "subject id": f.Subject.ID,
 	} {
 		if !utf8.ValidString(s) || strings.IndexByte(s, 0) >= 0 {
 			return nil, nil, fmt.Errorf("audit: a filter's %s isn't valid UTF-8 or holds a NUL byte", what)
 		}
 	}
-	if f.Actor.Kind != "" {
-		add("actor_kind = $%d", f.Actor.Kind)
+	if !f.Actor.Kind.IsZero() {
+		add("actor_kind = $%d", f.Actor.Kind.name)
 		if f.Actor.ID != "" {
 			add("actor_id = $%d", f.Actor.ID)
 		}
 	}
-	if f.Subject.Type != "" {
-		add("subject_type = $%d", f.Subject.Type)
+	if !f.Subject.Type.IsZero() {
+		add("subject_type = $%d", f.Subject.Type.name)
 		if f.Subject.ID != "" {
 			add("subject_id = $%d", f.Subject.ID)
 		}
 	}
-	if f.Action != "" {
-		add("action = $%d", f.Action)
+	if !f.Action.IsZero() {
+		add("action = $%d", f.Action.name)
 	}
 	if !f.From.IsZero() {
 		add("at >= $%d", f.From)
@@ -394,8 +401,8 @@ func (t *Trail) page(ctx context.Context, q Querier, where []string, args []any,
 	}
 	lines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Line, error) {
 		var l Line
-		err := row.Scan(&l.ID, &l.At, &l.Actor.Kind, &l.Actor.ID, &l.Action,
-			&l.Subject.Type, &l.Subject.ID, &l.Before, &l.After, &l.Reason)
+		err := row.Scan(&l.ID, &l.At, &l.Actor.Kind.name, &l.Actor.ID, &l.Action.name,
+			&l.Subject.Type.name, &l.Subject.ID, &l.Before, &l.After, &l.Reason)
 		return l, err
 	})
 	if err != nil {

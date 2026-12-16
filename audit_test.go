@@ -72,10 +72,41 @@ func count(t *testing.T, pool *pgxpool.Pool) int {
 	return n
 }
 
+// The toy shop's declared kinds of actor, types of record and actions.
+var (
+	kJob           = audit.DeclareActorKind("job")
+	kStaff         = Staff // declared in example_test.go
+	kSystem        = audit.DeclareActorKind("system")
+	kUser          = audit.DeclareActorKind("user")
+	tA             = audit.DeclareSubjectType("a")
+	tAccount       = audit.DeclareSubjectType("account")
+	tOrder         = Order
+	tSetting       = audit.DeclareSubjectType("setting")
+	tSettings      = audit.DeclareSubjectType("settings")
+	tStock         = audit.DeclareSubjectType("stock")
+	tUser          = audit.DeclareSubjectType("user")
+	aAB            = audit.DeclareAction("a.b")
+	aAccountClose  = audit.DeclareAction("account.close")
+	aProfileChange = audit.DeclareAction("profile.change")
+	aAccountOpen   = audit.DeclareAction("account.open")
+	aAccountTouch  = audit.DeclareAction("account.touch")
+	aOrderOpen     = audit.DeclareAction("order.open")
+	aOrderShip     = audit.DeclareAction("order.ship")
+	aSettingChange = audit.DeclareAction("setting.change")
+	aSettingRead   = audit.DeclareAction("setting.read")
+	aStockCount    = audit.DeclareAction("stock.count")
+	accountSteps   = func() (steps []audit.Action) {
+		for i := range 5 {
+			steps = append(steps, audit.DeclareAction(fmt.Sprintf("account.step%d", i)))
+		}
+		return steps
+	}()
+)
+
 var closeAccount = audit.Record{
-	Actor:   audit.Actor{Kind: "staff", ID: "42"},
-	Action:  "account.close",
-	Subject: audit.Subject{Type: "account", ID: "7"},
+	Actor:   kStaff.Of("42"),
+	Action:  aAccountClose,
+	Subject: tAccount.Of("7"),
 	Before:  map[string]string{"state": "open", "balance": "10.50"},
 	After:   map[string]string{"state": "closed", "balance": "0.00"},
 	Reason:  "asked by the holder",
@@ -154,9 +185,9 @@ func TestPersonalFieldsAreHashed(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := audit.Record{
-		Actor:   audit.Actor{Kind: "user", ID: "u1"},
-		Action:  "profile.change",
-		Subject: audit.Subject{Type: "user", ID: "u1"},
+		Actor:   kUser.Of("u1"),
+		Action:  aProfileChange,
+		Subject: tUser.Of("u1"),
 		Before:  map[string]string{"phone": "+15550100", "city": "Springfield"},
 		After:   map[string]string{"phone": "+15550199", "city": "Springfield"},
 	}
@@ -196,17 +227,17 @@ func TestPages(t *testing.T) {
 	pool := database(t)
 	ctx := context.Background()
 	trail, _ := audit.New()
-	staff := audit.Actor{Kind: "staff", ID: "1"}
-	other := audit.Actor{Kind: "staff", ID: "2"}
-	acct := audit.Subject{Type: "account", ID: "9"}
+	staff := kStaff.Of("1")
+	other := kStaff.Of("2")
+	acct := tAccount.Of("9")
 	err := inTx(t, pool, func(tx pgx.Tx) error {
 		for i := range 5 {
-			r := audit.Record{Actor: staff, Action: fmt.Sprintf("account.step%d", i), Subject: acct}
+			r := audit.Record{Actor: staff, Action: accountSteps[i], Subject: acct}
 			if err := trail.Record(ctx, tx, r); err != nil {
 				return err
 			}
 		}
-		return trail.Record(ctx, tx, audit.Record{Actor: other, Action: "account.open", Subject: audit.Subject{Type: "account", ID: "10"}})
+		return trail.Record(ctx, tx, audit.Record{Actor: other, Action: aAccountOpen, Subject: tAccount.Of("10")})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +254,7 @@ func TestPages(t *testing.T) {
 			t.Fatalf("a page of %d lines, limit 2", len(lines))
 		}
 		for _, l := range lines {
-			actions = append(actions, l.Action)
+			actions = append(actions, l.Action.Name())
 		}
 	}
 	if got := strings.Join(actions, " "); got != "account.step4 account.step3 account.step2 account.step1 account.step0" {
@@ -254,7 +285,7 @@ func TestClockAndEmptyValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened := audit.Record{Actor: audit.Actor{Kind: "system"}, Action: "setting.read", Subject: audit.Subject{Type: "settings"}}
+	opened := audit.Record{Actor: kSystem.Of(""), Action: aSettingRead, Subject: tSettings.Of("")}
 	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, opened) }); err != nil {
 		t.Fatal(err)
 	}
@@ -272,13 +303,12 @@ func TestRefusals(t *testing.T) {
 	ctx := context.Background()
 	trail, _ := audit.New()
 	for _, r := range []audit.Record{
-		{Action: "a.b", Subject: audit.Subject{Type: "a"}},
-		{Actor: audit.Actor{Kind: "staff"}, Subject: audit.Subject{Type: "a"}},
-		{Actor: audit.Actor{Kind: "staff"}, Action: "a.b"},
-		{Actor: audit.Actor{Kind: "staff"}, Action: "a.b", Subject: audit.Subject{Type: "a"}, Reason: "x\x00y"},
-		{Actor: audit.Actor{Kind: "staff"}, Action: "a.b", Subject: audit.Subject{Type: "a"}, After: map[string]string{"name": "\xff"}},
-		{Actor: audit.Actor{Kind: "staff"}, Action: "a.b", Subject: audit.Subject{Type: "a"}, Before: map[string]string{"na\x00me": "x"}},
-		{Actor: audit.Actor{Kind: "st\xffaff"}, Action: "a.b", Subject: audit.Subject{Type: "a"}},
+		{Action: aAB, Subject: tA.Of("")},
+		{Actor: kStaff.Of(""), Subject: tA.Of("")},
+		{Actor: kStaff.Of(""), Action: aAB},
+		{Actor: kStaff.Of(""), Action: aAB, Subject: tA.Of(""), Reason: "x\x00y"},
+		{Actor: kStaff.Of(""), Action: aAB, Subject: tA.Of(""), After: map[string]string{"name": "\xff"}},
+		{Actor: kStaff.Of(""), Action: aAB, Subject: tA.Of(""), Before: map[string]string{"na\x00me": "x"}},
 	} {
 		// The record is refused before the transaction is used.
 		if err := trail.Record(ctx, nil, r); err == nil {
@@ -310,10 +340,10 @@ func TestPageLimitIsClamped(t *testing.T) {
 	pool := database(t)
 	ctx := context.Background()
 	trail, _ := audit.New()
-	acct := audit.Subject{Type: "account", ID: "1"}
+	acct := tAccount.Of("1")
 	err := inTx(t, pool, func(tx pgx.Tx) error {
 		for range 502 {
-			if err := trail.Record(ctx, tx, audit.Record{Actor: audit.Actor{Kind: "system"}, Action: "account.touch", Subject: acct}); err != nil {
+			if err := trail.Record(ctx, tx, audit.Record{Actor: kSystem.Of(""), Action: aAccountTouch, Subject: acct}); err != nil {
 				return err
 			}
 		}
@@ -336,18 +366,18 @@ func TestList(t *testing.T) {
 	day := time.Date(2026, 5, 4, 0, 0, 0, 0, time.UTC)
 	var at time.Time
 	trail, _ := audit.New(audit.WithClock(func() time.Time { return at }))
-	alice := audit.Actor{Kind: "staff", ID: "1"}
-	bob := audit.Actor{Kind: "staff", ID: "2"}
-	shop := audit.Actor{Kind: "user", ID: "1"}
-	system := audit.Actor{Kind: "system"}
+	alice := kStaff.Of("1")
+	bob := kStaff.Of("2")
+	shop := kUser.Of("1")
+	system := kSystem.Of("")
 	// One line an hour from midnight, in this order (its index is its name).
 	lines := []audit.Record{
-		{Actor: alice, Action: "order.open", Subject: audit.Subject{Type: "order", ID: "1"}},
-		{Actor: bob, Action: "order.ship", Subject: audit.Subject{Type: "order", ID: "1"}},
-		{Actor: shop, Action: "order.open", Subject: audit.Subject{Type: "order", ID: "2"}},
-		{Actor: alice, Action: "stock.count", Subject: audit.Subject{Type: "stock", ID: "1"}},
-		{Actor: system, Action: "setting.change", Subject: audit.Subject{Type: "setting"}},
-		{Actor: alice, Action: "order.ship", Subject: audit.Subject{Type: "order", ID: "2"}},
+		{Actor: alice, Action: aOrderOpen, Subject: tOrder.Of("1")},
+		{Actor: bob, Action: aOrderShip, Subject: tOrder.Of("1")},
+		{Actor: shop, Action: aOrderOpen, Subject: tOrder.Of("2")},
+		{Actor: alice, Action: aStockCount, Subject: tStock.Of("1")},
+		{Actor: system, Action: aSettingChange, Subject: tSetting.Of("")},
+		{Actor: alice, Action: aOrderShip, Subject: tOrder.Of("2")},
 	}
 	err := inTx(t, pool, func(tx pgx.Tx) error {
 		for i, r := range lines {
@@ -389,20 +419,20 @@ func TestList(t *testing.T) {
 	}{
 		{"everything", audit.Filter{}, "5 4 3 2 1 0"},
 		{"one actor", audit.Filter{Actor: alice}, "5 3 0"},
-		{"a kind of actor", audit.Filter{Actor: audit.Actor{Kind: "staff"}}, "5 3 1 0"},
+		{"a kind of actor", audit.Filter{Actor: kStaff.Of("")}, "5 3 1 0"},
 		{"the system", audit.Filter{Actor: system}, "4"},
-		{"one subject", audit.Filter{Subject: audit.Subject{Type: "order", ID: "2"}}, "5 2"},
-		{"a type of subject", audit.Filter{Subject: audit.Subject{Type: "order"}}, "5 2 1 0"},
-		{"an action", audit.Filter{Action: "order.ship"}, "5 1"},
+		{"one subject", audit.Filter{Subject: tOrder.Of("2")}, "5 2"},
+		{"a type of subject", audit.Filter{Subject: tOrder.Of("")}, "5 2 1 0"},
+		{"an action", audit.Filter{Action: aOrderShip}, "5 1"},
 		{"from", audit.Filter{From: day.Add(4 * time.Hour)}, "5 4"},
 		{"until, not included", audit.Filter{Until: day.Add(2 * time.Hour)}, "1 0"},
 		{"a range", audit.Filter{From: day.Add(time.Hour), Until: day.Add(4 * time.Hour)}, "3 2 1"},
 		{"an empty range", audit.Filter{From: day.Add(time.Hour), Until: day.Add(time.Hour)}, ""},
 		{"all at once", audit.Filter{
-			Actor: alice, Subject: audit.Subject{Type: "order"}, Action: "order.ship",
+			Actor: alice, Subject: tOrder.Of(""), Action: aOrderShip,
 			From: day.Add(time.Hour), Until: day.Add(24 * time.Hour),
 		}, "5"},
-		{"nothing matches", audit.Filter{Actor: audit.Actor{Kind: "job"}}, ""},
+		{"nothing matches", audit.Filter{Actor: kJob.Of("")}, ""},
 	} {
 		got, err := list(pool, c.f)
 		if err != nil || got != c.want {
@@ -417,10 +447,10 @@ func TestList(t *testing.T) {
 	// A transaction reads the trail it is writing, and a refused filter
 	// leaves it usable.
 	err = inTx(t, pool, func(tx pgx.Tx) error {
-		if _, _, err := trail.List(ctx, tx, audit.Filter{Action: "a\x00b"}, audit.Page{}); err == nil {
+		if _, _, err := trail.List(ctx, tx, audit.Filter{Actor: kStaff.Of("a\x00b")}, audit.Page{}); err == nil {
 			return errors.New("a NUL in a filter was accepted")
 		}
-		got, err := list(tx, audit.Filter{Subject: audit.Subject{Type: "stock"}})
+		got, err := list(tx, audit.Filter{Subject: tStock.Of("")})
 		if err == nil && got != "3" {
 			err = fmt.Errorf("in a transaction: %q", got)
 		}
@@ -436,11 +466,11 @@ func TestListRefusals(t *testing.T) {
 	trail, _ := audit.New()
 	day := time.Date(2026, 5, 4, 0, 0, 0, 0, time.UTC)
 	for name, f := range map[string]audit.Filter{
-		"actor id without kind":    {Actor: audit.Actor{ID: "1"}},
-		"subject id without type":  {Subject: audit.Subject{ID: "1"}},
-		"range ends before starts": {From: day, Until: day.Add(-time.Second)},
-		"NUL in the action":        {Action: "a\x00b"},
-		"bad UTF-8 in a kind":      {Actor: audit.Actor{Kind: "st\xffaff"}},
+		"actor id without kind":     {Actor: audit.Actor{ID: "1"}},
+		"subject id without type":   {Subject: audit.Subject{ID: "1"}},
+		"range ends before starts":  {From: day, Until: day.Add(-time.Second)},
+		"NUL in an actor id":        {Actor: kStaff.Of("1\x00")},
+		"bad UTF-8 in a subject id": {Subject: tA.Of("\xff")},
 	} {
 		// The filter is refused before the querier is used.
 		if _, _, err := trail.List(ctx, nil, f, audit.Page{}); err == nil {

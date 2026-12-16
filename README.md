@@ -9,20 +9,29 @@ values before and after, written in the app's own PostgreSQL transaction.
   the table's triggers refuse one.
 - A field that holds personal data is stored as a keyed hash, so the trail
   can be kept for longer than the personal data.
+- Actions, kinds of actor and types of record are declared once as typed
+  values, so a misspelled one is a compile error, and the declared ones
+  can be listed at runtime (for a staff page's filter, say).
 - Lines are read by subject (a record's history), by actor (a person's
   recent actions), or across the whole trail through a filter (actor,
   subject, action, time range), newest first, in pages.
 
 ```go
+var (
+	Staff       = audit.DeclareActorKind("staff")
+	Order       = audit.DeclareSubjectType("order")
+	OrderCancel = audit.DeclareAction("order.cancel")
+)
+
 trail, err := audit.New(audit.WithPersonal("k1", key, "email", "phone"))
 
 err = trail.Record(ctx, tx, audit.Record{
-	Actor:   audit.Actor{Kind: "staff", ID: "42"},
-	Action:  "account.close",
-	Subject: audit.Subject{Type: "account", ID: "7"},
-	Before:  map[string]string{"state": "open"},
-	After:   map[string]string{"state": "closed"},
-	Reason:  "asked by the holder",
+	Actor:   Staff.Of("42"),
+	Action:  OrderCancel,
+	Subject: Order.Of("7"),
+	Before:  map[string]string{"state": "paid"},
+	After:   map[string]string{"state": "cancelled"},
+	Reason:  "asked by the customer",
 })
 ```
 

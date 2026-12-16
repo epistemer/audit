@@ -31,3 +31,13 @@
 - Reviewed by `mai-code-2-flash` through Copilot: no blocking findings (Claude
   also read the diff). Dated for release; `v0.2.0` is tagged on
   the merge.
+
+## 2026-12-16: declared names (v0.3.0, in review)
+
+- Actions, kinds of actor and types of record are typed values declared
+  once (interface amendment 2, breaking), after epistemer's rule that neozp
+  has no magic strings. Defaults are listed in the amendment. Stacked on
+  the `Filter` and `List` branch, so it is tagged `v0.3.0` after `v0.2.0`.
+  The tests declare the toy shop's names once; tested against PostgreSQL
+  16. Written by Claude: a cross-model review is owed before it merges.
+
