@@ -18,3 +18,16 @@
   refuses it. `Record` refuses strings PostgreSQL can't store, the next
   page carries the limit used, and the docs name the triggers' limits.
 - The changelog dates `v0.1.0`; the tag follows this change.
+
+## 2026-12-16
+
+- Added `Filter` and `List` for a staff page of the whole trail (zaynpay's
+  `/admin/audit` filters by person, merchant, kind of record, record id and
+  date range, which `BySubject` and `ByActor` can't). Additive, recorded as
+  interface amendment 1 with the defaults taken. `BySubject` and `ByActor`
+  now share `List`'s query builder; their queries are unchanged. Tested
+  against PostgreSQL 16. Written by Claude: a cross-model review is owed
+  before it merges.
+- Reviewed by `mai-code-2-flash` through Copilot: no blocking findings (Claude
+  also read the diff). Dated for release; `v0.2.0` is tagged on
+  the merge.

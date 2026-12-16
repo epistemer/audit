@@ -21,6 +21,7 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
 | `(*Trail).Hash(value)`, `ErrNoKey` | what a personal value is stored as |
 | `Querier`, `Page{Before, Limit}` | what reading runs on (a tx, pool or conn); a page newest first |
 | `(*Trail).BySubject`, `(*Trail).ByActor` | a page of lines and the page after it, or nil |
+| `Filter{Actor, Subject, Action, From, Until}`, `(*Trail).List` | a page of the lines that match every field set, and the page after it, or nil (amendment 1) |
 
 ## 2. Guarantees
 
@@ -37,11 +38,34 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
 4. `Record` refuses a record with no actor kind, no action or no subject type,
    or with a string that isn't valid UTF-8 or holds a NUL byte, before it
    touches the transaction.
-5. Pages are ordered by `ID`, newest first; `Limit` is 50 when zero or less
+5. Pages, `List`'s included, are ordered by `ID`, newest first; `Limit` is 50 when zero or less
    and at most 500, and the next page carries the limit used. A line whose
    transaction commits after a page was read, with a lower id than that
    page's start, is missed by that walk, not lost from the table.
 
 ## 3. Amendments
 
-None yet.
+1. **2026-12-16, `Filter` and `List` (additive).** An app's staff page of
+   the whole trail filters by who, by kind or id of record, by action and
+   by date, which `BySubject` and `ByActor` can't. `List` reads a page of
+   the lines that match every field of a `Filter` that is set; a zero
+   `Filter` lists the whole trail. Defaults taken, which epistemer can
+   overturn (D19):
+   - `Actor` and `Subject` match by kind or type alone when `ID` is empty,
+     and by both when it is set. The lines of an actor or subject with no
+     id alone stay `ByActor`'s and `BySubject`'s. An `ID` without its kind
+     or type is refused.
+   - `Action` matches exactly; there is no prefix match.
+   - `From` is included and `Until` is not; `Until` before `From` is
+     refused. They bound `At`, but pages stay ordered and keyed by `ID`
+     (guarantee 5), since `At` is a transaction's start and can disagree
+     with `ID`'s order.
+   - A filter with a string that isn't valid UTF-8 or holds a NUL is
+     refused before the querier is used, so it can't abort the caller's
+     transaction.
+   - `Schema` gains no index. A filter by actor or subject uses its index;
+     one by action or time alone has no index of its own, so on a
+     large trail it reads more rows to fill a page. An app whose trail grows large adds its own index in a
+     migration, such as on `(action, id)` or `(at)`.
+   - The caller passes the same `Filter` with each next page; `Page` does
+     not carry it.

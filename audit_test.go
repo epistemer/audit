@@ -329,3 +329,122 @@ func TestPageLimitIsClamped(t *testing.T) {
 		}
 	}
 }
+
+func TestList(t *testing.T) {
+	pool := database(t)
+	ctx := context.Background()
+	day := time.Date(2026, 5, 4, 0, 0, 0, 0, time.UTC)
+	var at time.Time
+	trail, _ := audit.New(audit.WithClock(func() time.Time { return at }))
+	alice := audit.Actor{Kind: "staff", ID: "1"}
+	bob := audit.Actor{Kind: "staff", ID: "2"}
+	shop := audit.Actor{Kind: "user", ID: "1"}
+	system := audit.Actor{Kind: "system"}
+	// One line an hour from midnight, in this order (its index is its name).
+	lines := []audit.Record{
+		{Actor: alice, Action: "order.open", Subject: audit.Subject{Type: "order", ID: "1"}},
+		{Actor: bob, Action: "order.ship", Subject: audit.Subject{Type: "order", ID: "1"}},
+		{Actor: shop, Action: "order.open", Subject: audit.Subject{Type: "order", ID: "2"}},
+		{Actor: alice, Action: "stock.count", Subject: audit.Subject{Type: "stock", ID: "1"}},
+		{Actor: system, Action: "setting.change", Subject: audit.Subject{Type: "setting"}},
+		{Actor: alice, Action: "order.ship", Subject: audit.Subject{Type: "order", ID: "2"}},
+	}
+	err := inTx(t, pool, func(tx pgx.Tx) error {
+		for i, r := range lines {
+			at = day.Add(time.Duration(i) * time.Hour)
+			r.Reason = fmt.Sprint(i)
+			if err := trail.Record(ctx, tx, r); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// list walks every page of f, two lines a page, and names the lines.
+	list := func(q audit.Querier, f audit.Filter) (string, error) {
+		var names []string
+		p := &audit.Page{Limit: 2}
+		for p != nil {
+			var got []audit.Line
+			var err error
+			got, p, err = trail.List(ctx, q, f, *p)
+			if err != nil {
+				return "", err
+			}
+			if len(got) > 2 {
+				return "", fmt.Errorf("a page of %d lines, limit 2", len(got))
+			}
+			for _, l := range got {
+				names = append(names, l.Reason)
+			}
+		}
+		return strings.Join(names, " "), nil
+	}
+	for _, c := range []struct {
+		name string
+		f    audit.Filter
+		want string
+	}{
+		{"everything", audit.Filter{}, "5 4 3 2 1 0"},
+		{"one actor", audit.Filter{Actor: alice}, "5 3 0"},
+		{"a kind of actor", audit.Filter{Actor: audit.Actor{Kind: "staff"}}, "5 3 1 0"},
+		{"the system", audit.Filter{Actor: system}, "4"},
+		{"one subject", audit.Filter{Subject: audit.Subject{Type: "order", ID: "2"}}, "5 2"},
+		{"a type of subject", audit.Filter{Subject: audit.Subject{Type: "order"}}, "5 2 1 0"},
+		{"an action", audit.Filter{Action: "order.ship"}, "5 1"},
+		{"from", audit.Filter{From: day.Add(4 * time.Hour)}, "5 4"},
+		{"until, not included", audit.Filter{Until: day.Add(2 * time.Hour)}, "1 0"},
+		{"a range", audit.Filter{From: day.Add(time.Hour), Until: day.Add(4 * time.Hour)}, "3 2 1"},
+		{"an empty range", audit.Filter{From: day.Add(time.Hour), Until: day.Add(time.Hour)}, ""},
+		{"all at once", audit.Filter{
+			Actor: alice, Subject: audit.Subject{Type: "order"}, Action: "order.ship",
+			From: day.Add(time.Hour), Until: day.Add(24 * time.Hour),
+		}, "5"},
+		{"nothing matches", audit.Filter{Actor: audit.Actor{Kind: "job"}}, ""},
+	} {
+		got, err := list(pool, c.f)
+		if err != nil || got != c.want {
+			t.Errorf("%s: lines %q, %v; want %q", c.name, got, err, c.want)
+		}
+	}
+	// A time in another zone is the same instant.
+	cairo := time.FixedZone("UTC+2", 2*60*60)
+	if got, err := list(pool, audit.Filter{From: day.Add(4 * time.Hour).In(cairo)}); err != nil || got != "5 4" {
+		t.Errorf("From in another zone: %q, %v", got, err)
+	}
+	// A transaction reads the trail it is writing, and a refused filter
+	// leaves it usable.
+	err = inTx(t, pool, func(tx pgx.Tx) error {
+		if _, _, err := trail.List(ctx, tx, audit.Filter{Action: "a\x00b"}, audit.Page{}); err == nil {
+			return errors.New("a NUL in a filter was accepted")
+		}
+		got, err := list(tx, audit.Filter{Subject: audit.Subject{Type: "stock"}})
+		if err == nil && got != "3" {
+			err = fmt.Errorf("in a transaction: %q", got)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestListRefusals(t *testing.T) {
+	ctx := context.Background()
+	trail, _ := audit.New()
+	day := time.Date(2026, 5, 4, 0, 0, 0, 0, time.UTC)
+	for name, f := range map[string]audit.Filter{
+		"actor id without kind":    {Actor: audit.Actor{ID: "1"}},
+		"subject id without type":  {Subject: audit.Subject{ID: "1"}},
+		"range ends before starts": {From: day, Until: day.Add(-time.Second)},
+		"NUL in the action":        {Action: "a\x00b"},
+		"bad UTF-8 in a kind":      {Actor: audit.Actor{Kind: "st\xffaff"}},
+	} {
+		// The filter is refused before the querier is used.
+		if _, _, err := trail.List(ctx, nil, f, audit.Page{}); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
