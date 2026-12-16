@@ -28,3 +28,6 @@
   now share `List`'s query builder; their queries are unchanged. Tested
   against PostgreSQL 16. Written by Claude: a cross-model review is owed
   before it merges.
+- Reviewed by `mai-code-2-flash` through Copilot: no blocking findings (Claude
+  also read the diff). Dated for release; `v0.2.0` is tagged on
+  the merge.
