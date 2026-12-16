@@ -1,13 +1,13 @@
 ---
 name: audit
-description: How to use audit (github.com/epistemer/audit), neozp's append-only audit trail, which records who did what to which record, when and why, with the values before and after, in the app's own PostgreSQL transaction. Use it when adding the audit_trail table to an app's migrations (audit.Schema, revoking UPDATE, DELETE and TRUNCATE, SQLSTATE AU001), making a Trail (audit.New, WithPersonal, WithClock), recording a change in the same pgx.Tx as the change (Trail.Record, Record, Actor, Subject, Before and After), declaring the app's actions, actor kinds, subject types and personal field names once as typed values, keeping personal data out of the trail as a keyed hash (WithPersonal, Hash, ErrNoKey, key ids and rotation), showing a record's history or a person's recent actions (BySubject, ByActor, Page, Line, Querier), writing other packages' events (auth/approval's Recorder) into the trail through an adapter, or testing against PostgreSQL.
+description: How to use audit (github.com/epistemer/audit), neozp's append-only audit trail, which records who did what to which record, when and why, with the values before and after, in the app's own PostgreSQL transaction. Use it when adding the audit_trail table to an app's migrations (audit.Schema, revoking UPDATE, DELETE and TRUNCATE, SQLSTATE AU001), making a Trail (audit.New, WithPersonal, WithClock), recording a change in the same pgx.Tx as the change (Trail.Record, Record, Actor, Subject, Before and After), declaring the app's actions, actor kinds, subject types and personal field names once as typed values, keeping personal data out of the trail as a keyed hash (WithPersonal, Hash, ErrNoKey, key ids and rotation), showing a record's history or a person's recent actions (BySubject, ByActor, Page, Line, Querier), a staff page of the whole trail filtered by who, record, action and date (Filter, List), writing other packages' events (auth/approval's Recorder) into the trail through an adapter, or testing against PostgreSQL.
 ---
 
 # Using audit
 
-Written for **audit v0.1.0** (2026-12-14), with nothing under Unreleased:
-the locked interface, with no amendments. `New` refuses a second
-`WithPersonal`, and `Record` refuses strings PostgreSQL can't store. Look at
+Written for **audit v0.2.0** (2026-12-16): the locked interface plus
+amendment 1, `Filter` and `List`. `New` refuses a second `WithPersonal`, and
+`Record` refuses strings PostgreSQL can't store. Look at
 the version in the app's go.mod; if it's newer, read the repo's CHANGELOG.md.
 The source is https://github.com/epistemer/audit; docs/interface.md is the
 full contract (locked) and neozp ADR 0003 the design. audit imports no other
@@ -61,7 +61,7 @@ trail, err := audit.New(
 ## Names: declare once
 
 `Action`, `Actor.Kind`, `Subject.Type`, the keys of `Before`/`After` and
-`WithPersonal`'s field names are **plain strings** in v0.1.0; audit declares
+`WithPersonal`'s field names are **plain strings** in v0.2.0; audit declares
 none of them. Declare each of the app's names once, as named types at
 package level, and build records from them, so no call site repeats a
 literal:
@@ -176,6 +176,26 @@ mine, _, err := trail.ByActor(ctx, pool, staff(userID), audit.Page{}) // a perso
 for _, l := range lines { /* l.ID, l.At, l.Actor, l.Action, l.Before, l.After, l.Reason */ }
 ```
 
+A staff page of the whole trail uses `List` with a `Filter`; every field that
+is set must match, and a zero `Filter` lists everything:
+
+```go
+f := audit.Filter{
+	Actor:  audit.Actor{Kind: string(ActorStaff)}, // any staff member; set ID for one
+	Action: string(AccountClose),                 // exact match, no prefix
+	From:   from, Until: until,                   // From included, Until not
+}
+lines, next, err := trail.List(ctx, pool, f, audit.Page{})
+if next != nil {
+	lines, next, err = trail.List(ctx, pool, f, *next) // pass the same Filter again
+}
+```
+
+- `Actor` and `Subject` match by kind or type alone when `ID` is empty; an
+  `ID` without its kind or type is refused, and so is `Until` before `From`.
+- `From` and `Until` bound `At`, but pages stay keyed by `ID`.
+- `Schema` adds no index for action or time: an app with a large trail adds
+  its own in a migration, such as on `(action, id)` or `(at)`.
 - A `Querier` is a `pgx.Tx`, a `*pgxpool.Pool` or a `*pgx.Conn`.
 - Pages are newest first by `ID`. `Limit` ≤ 0 is 50, at most 500; `Before` 0
   starts at the newest line; the next page carries the limit used.

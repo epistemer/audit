@@ -9,8 +9,9 @@ values before and after, written in the app's own PostgreSQL transaction.
   the table's triggers refuse one.
 - A field that holds personal data is stored as a keyed hash, so the trail
   can be kept for longer than the personal data.
-- Lines are read by subject (a record's history) and by actor (a person's
-  recent actions), newest first, in pages.
+- Lines are read by subject (a record's history), by actor (a person's
+  recent actions), or across the whole trail through a filter (actor,
+  subject, action, time range), newest first, in pages.
 
 ```go
 trail, err := audit.New(audit.WithPersonal("k1", key, "email", "phone"))

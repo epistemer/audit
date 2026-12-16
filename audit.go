@@ -277,18 +277,98 @@ type Page struct {
 // BySubject returns a page of the lines about s, newest first, and the page
 // after it, or nil when there is none.
 func (t *Trail) BySubject(ctx context.Context, q Querier, s Subject, p Page) ([]Line, *Page, error) {
-	return t.page(ctx, q, "subject_type = $1 and subject_id = $2", s.Type, s.ID, p)
+	return t.page(ctx, q, []string{"subject_type = $%d", "subject_id = $%d"}, []any{s.Type, s.ID}, p)
 }
 
 // ByActor returns a page of the lines written for a, newest first, and the
 // page after it, or nil when there is none.
 func (t *Trail) ByActor(ctx context.Context, q Querier, a Actor, p Page) ([]Line, *Page, error) {
-	return t.page(ctx, q, "actor_kind = $1 and actor_id = $2", a.Kind, a.ID, p)
+	return t.page(ctx, q, []string{"actor_kind = $%d", "actor_id = $%d"}, []any{a.Kind, a.ID}, p)
+}
+
+// Filter narrows List. Each field left at its zero value matches every line,
+// and the fields that are set must all match.
+//
+// Actor and Subject match by kind (or type) alone when ID is empty, so
+// Actor{Kind: "staff"} matches every staff member's lines, and by both when
+// ID is set. To read only the lines of an actor or subject with no id, such
+// as the system, use ByActor or BySubject. An ID without its Kind or Type is
+// refused.
+//
+// Action matches one action exactly. From and Until bound each line's At:
+// From is included and Until is not, so a day is [midnight, next midnight).
+// Until before From is refused.
+type Filter struct {
+	Actor   Actor
+	Subject Subject
+	Action  string
+	From    time.Time
+	Until   time.Time
+}
+
+// List returns a page of the lines that match f, newest first, and the page
+// after it, or nil when there is none. A zero Filter lists the whole trail.
+// Pass the same Filter with each next page.
+//
+// Pages are ordered by ID, as BySubject's are, not by At: a line's time is
+// its transaction's start (or WithClock's), so two lines can be in a
+// different order by At than by ID.
+//
+// It refuses a filter with a string that isn't valid UTF-8 or holds a NUL
+// byte before it touches q, so a refused filter leaves the caller's
+// transaction usable.
+func (t *Trail) List(ctx context.Context, q Querier, f Filter, p Page) ([]Line, *Page, error) {
+	var where []string
+	var args []any
+	add := func(cond string, arg any) {
+		where = append(where, cond)
+		args = append(args, arg)
+	}
+	switch {
+	case f.Actor.ID != "" && f.Actor.Kind == "":
+		return nil, nil, errors.New("audit: a filter's actor id needs its kind")
+	case f.Subject.ID != "" && f.Subject.Type == "":
+		return nil, nil, errors.New("audit: a filter's subject id needs its type")
+	case !f.From.IsZero() && !f.Until.IsZero() && f.Until.Before(f.From):
+		return nil, nil, errors.New("audit: a filter's time range ends before it starts")
+	}
+	for what, s := range map[string]string{
+		"actor kind": f.Actor.Kind, "actor id": f.Actor.ID, "subject type": f.Subject.Type,
+		"subject id": f.Subject.ID, "action": f.Action,
+	} {
+		if !utf8.ValidString(s) || strings.IndexByte(s, 0) >= 0 {
+			return nil, nil, fmt.Errorf("audit: a filter's %s isn't valid UTF-8 or holds a NUL byte", what)
+		}
+	}
+	if f.Actor.Kind != "" {
+		add("actor_kind = $%d", f.Actor.Kind)
+		if f.Actor.ID != "" {
+			add("actor_id = $%d", f.Actor.ID)
+		}
+	}
+	if f.Subject.Type != "" {
+		add("subject_type = $%d", f.Subject.Type)
+		if f.Subject.ID != "" {
+			add("subject_id = $%d", f.Subject.ID)
+		}
+	}
+	if f.Action != "" {
+		add("action = $%d", f.Action)
+	}
+	if !f.From.IsZero() {
+		add("at >= $%d", f.From)
+	}
+	if !f.Until.IsZero() {
+		add("at < $%d", f.Until)
+	}
+	return t.page(ctx, q, where, args, p)
 }
 
 const maxLimit = 500
 
-func (t *Trail) page(ctx context.Context, q Querier, where, a, b string, p Page) ([]Line, *Page, error) {
+// page reads a page of the lines that match every condition of where. Each
+// condition holds one $%d, numbered in order with args.
+func (t *Trail) page(ctx context.Context, q Querier, where []string, args []any, p Page) ([]Line, *Page, error) {
 	limit := p.Limit
 	switch {
 	case limit <= 0:
@@ -300,9 +380,15 @@ func (t *Trail) page(ctx context.Context, q Querier, where, a, b string, p Page)
 	if before <= 0 {
 		before = 1<<63 - 1
 	}
+	conds := make([]string, 0, len(where)+1)
+	for i, c := range where {
+		conds = append(conds, fmt.Sprintf(c, i+1))
+	}
+	conds = append(conds, fmt.Sprintf("id < $%d", len(args)+1))
+	args = append(args, before, limit+1)
 	rows, err := q.Query(ctx, `select id, at, actor_kind, actor_id, action, subject_type, subject_id,
 		before, after, reason from audit_trail
-		where `+where+` and id < $3 order by id desc limit $4`, a, b, before, limit+1)
+		where `+strings.Join(conds, " and ")+fmt.Sprintf(` order by id desc limit $%d`, len(args)), args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("audit: read: %w", err)
 	}
