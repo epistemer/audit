@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `Filter` and `(*Trail).List`: a page of the lines that match an actor
+  (or kind of actor), a subject (or type of subject), an action and a time
+  range, newest first, for a staff page of the whole trail (interface
+  amendment 1).
+
 ## [0.1.0] - 2026-12-14
 
 ### Added
