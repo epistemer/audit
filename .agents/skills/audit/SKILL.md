@@ -14,6 +14,8 @@ full contract (locked) and neozp ADR 0003 the design. audit imports no other
 neozp package, only `github.com/jackc/pgx/v5`, so it needs no other skill;
 load `auth` only for the approval adapter below, and `cfgx` for the key.
 
+Release tags this skill is written for: `v0.2.0`.
+
 ## The model
 
 - A **line** is one thing done to one subject: an `Actor{Kind, ID}`, an
