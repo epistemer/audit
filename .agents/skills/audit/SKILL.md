@@ -245,5 +245,5 @@ This file lives in audit's repository at `.claude/skills/audit/SKILL.md`
 (https://github.com/epistemer/audit), with an identical copy for agy at
 `.agents/skills/audit/SKILL.md`. When the public API changes, update this file
 in the same pull request, bump the "Written for" line, and copy it over the
-`.agents` copy; CI fails when the copies differ. Apps such as zaynpay vendor
+`.agents` copy; CI fails when the copies differ. Apps vendor
 it with neozp's `tools/skills/sync`.
