@@ -1,20 +1,23 @@
 ---
 name: audit
-description: How to use audit (github.com/epistemer/audit), neozp's append-only audit trail, which records who did what to which record, when and why, with the values before and after, in the app's own PostgreSQL transaction. Use it when adding the audit_trail table to an app's migrations (audit.Schema, revoking UPDATE, DELETE and TRUNCATE, SQLSTATE AU001), making a Trail (audit.New, WithPersonal, WithClock), recording a change in the same pgx.Tx as the change (Trail.Record, Record, Actor, Subject, Before and After), declaring the app's actions, actor kinds, subject types and personal field names once as typed values, keeping personal data out of the trail as a keyed hash (WithPersonal, Hash, ErrNoKey, key ids and rotation), showing a record's history or a person's recent actions (BySubject, ByActor, Page, Line, Querier), a staff page of the whole trail filtered by who, record, action and date (Filter, List), writing other packages' events (auth/approval's Recorder) into the trail through an adapter, or testing against PostgreSQL.
+description: How to use audit (github.com/epistemer/audit), neozp's append-only audit trail, which records who did what to which record, when and why, with the values before and after, in the app's own PostgreSQL transaction. Use it when adding the audit_trail table to an app's migrations (audit.Schema, revoking UPDATE, DELETE and TRUNCATE, SQLSTATE AU001), making a Trail (audit.New, WithPersonal, WithClock), recording a change in the same pgx.Tx as the change (Trail.Record, Record, Actor, Subject, Before and After), declaring the app's actions, actor kinds and subject types (DeclareAction, DeclareActorKind, DeclareSubjectType, Of, LookupAction, Actions) and its personal field names once as typed values, keeping personal data out of the trail as a keyed hash (WithPersonal, Hash, ErrNoKey, key ids and rotation), showing a record's history or a person's recent actions (BySubject, ByActor, Page, Line, Querier), a staff page of the whole trail filtered by who, record, action and date (Filter, List), writing other packages' events (auth/approval's Recorder) into the trail through an adapter, or testing against PostgreSQL.
 ---
 
 # Using audit
 
-Written for **audit v0.2.0** (2026-12-16): the locked interface plus
-amendment 1, `Filter` and `List`. `New` refuses a second `WithPersonal`, and
-`Record` refuses strings PostgreSQL can't store. Look at
-the version in the app's go.mod; if it's newer, read the repo's CHANGELOG.md.
+Written for **audit v0.3.0**: the locked interface plus amendments 1 to 3.
+v0.3.0 is breaking: an action, an actor's kind and a subject's type are
+declared values, not strings, so the examples here don't compile on v0.2.0
+(the table is unchanged). Look at the version in the app's go.mod: on v0.2.0,
+upgrade first or go by that version's `go doc`; if it's newer than v0.3.0,
+read the repo's CHANGELOG.md.
 The source is https://github.com/epistemer/audit; docs/interface.md is the
 full contract (locked) and neozp ADR 0003 the design. audit imports no other
 neozp package, only `github.com/jackc/pgx/v5`, so it needs no other skill;
 load `auth` only for the approval adapter below, and `cfgx` for the key.
 
-Release tags this skill is written for: `v0.2.0`.
+Release tags this skill is written for: `v0.2.0`, `v0.3.0`. (CI wants every
+tag from this skill's first on that line; the text is v0.3.0's.)
 
 ## The model
 
@@ -38,19 +41,29 @@ Release tags this skill is written for: `v0.2.0`.
 ```go
 // a migration of the app's own (neozp D17): up is audit.Schema; down is
 //   drop table audit_trail; drop function audit_trail_append_only();
-// and, in the same migration or the role setup:
+// and, in the same migration or the role setup, run by the role that owns
+// the table, which isn't the one the app connects as:
+//   grant select, insert on audit_trail to app_role;
 //   revoke update, delete, truncate on audit_trail from app_role;
 
 trail, err := audit.New(
 	// the key: a cfgx Secret of at least 32 bytes; personalFields: below
 	audit.WithPersonal("k1", cfg.AuditKey().Bytes(), personalFields...),
 )
+if err != nil {
+	return err
+}
+accounts := newAccounts(pool, trail) // hand it to the services that record
 ```
 
 - The triggers guard against a mistake in the app's code, not against the
-  database's owner, who can drop them or set `session_replication_role` to
-  `replica`. **Revoke the rights from the role the app connects as**; that
-  is what holds.
+  table's owner, who can drop them, or a superuser (or a role granted `SET` on
+  `session_replication_role`), who can skip them. **Revoke the rights from the
+  role the app connects as.** That holds only if the role isn't a superuser,
+  owns neither `audit_trail` nor its schema, isn't a member of a role that
+  does, and doesn't get the rights through `PUBLIC` or another role: an owner
+  can grant them back to itself, or drop the table. So run migrations as
+  another role.
 - `Schema` is also sqlc's schema for `audit_trail` if the app reads the
   table with its own queries.
 - `WithClock(now)` sets each line's time; without it a line takes its
@@ -62,29 +75,26 @@ trail, err := audit.New(
 
 ## Names: declare once
 
-`Action`, `Actor.Kind`, `Subject.Type`, the keys of `Before`/`After` and
-`WithPersonal`'s field names are **plain strings** in v0.2.0; audit declares
-none of them. Declare each of the app's names once, as named types at
-package level, and build records from them, so no call site repeats a
-literal:
+An action, a kind of actor and a type of record are values of
+`audit.Action`, `audit.ActorKind` and `audit.SubjectType`, each declared once
+at package level. A literal in their place doesn't compile. The keys of
+`Before`/`After` and `WithPersonal`'s field names are still **plain strings**:
+give them a named type of the app's own.
 
 ```go
-type (
-	Action      string // what was done
-	ActorKind   string
-	SubjectType string
-	Field       string // a key of Before and After
+var (
+	AccountClose = audit.DeclareAction("account.close")
+	AccountOpen  = audit.DeclareAction("account.open")
+
+	Staff  = audit.DeclareActorKind("staff")
+	System = audit.DeclareActorKind("system")
+
+	Account = audit.DeclareSubjectType("account")
 )
 
+type Field string // a key of Before and After
+
 const (
-	AccountClose Action = "account.close"
-	AccountOpen  Action = "account.open"
-
-	ActorStaff  ActorKind = "staff"
-	ActorSystem ActorKind = "system"
-
-	SubjectAccount SubjectType = "account"
-
 	FieldState Field = "state"
 	FieldEmail Field = "email" // personal: named in WithPersonal
 	FieldPhone Field = "phone" // personal
@@ -92,8 +102,8 @@ const (
 
 var personalFields = []string{string(FieldEmail), string(FieldPhone)} // WithPersonal("k1", key, personalFields...)
 
-func auditRecord(a Action, by audit.Actor, s audit.Subject, before, after map[Field]string, why string) audit.Record {
-	return audit.Record{Actor: by, Action: string(a), Subject: s,
+func auditRecord(a audit.Action, by audit.Actor, s audit.Subject, before, after map[Field]string, why string) audit.Record {
+	return audit.Record{Actor: by, Action: a, Subject: s,
 		Before: fields(before), After: fields(after), Reason: why}
 }
 
@@ -107,29 +117,34 @@ func fields(m map[Field]string) map[string]string {
 	}
 	return out
 }
-
-func staff(id string) audit.Actor   { return audit.Actor{Kind: string(ActorStaff), ID: id} }
-func account(id string) audit.Subject { return audit.Subject{Type: string(SubjectAccount), ID: id} }
 ```
 
-- This matters more here than anywhere: **a field name that doesn't match
+- `Staff.Of(id)` is an `Actor` and `Account.Of(id)` a `Subject`.
+- A name is 1 to 64 bytes of `a-z`, `0-9`, `.`, `_`, `-`, starting with a
+  letter. Each `Declare` panics on a bad name or one declared twice, so call
+  it only in a package-level `var`, in tests too. The three sets are
+  separate.
+- Each type has `Name()`, `String()`, `IsZero()` and `MarshalText`, and no
+  `UnmarshalText`: text becomes one only through `Lookup` (see Reading).
+- Fields matter most: **a field name that doesn't match
   `WithPersonal`'s exactly is stored in the clear.** One declared `Field`,
   used in both places, makes that a compile-time fact.
 - Actions, kinds and types are stored in the table and read back by pages
   and reports: treat them as permanent, like i18n keys.
 - When another neozp package hands the app an actor (auth's session user, an
-  approval's `Actor`), map its kind to the app's `ActorKind` in one adapter.
+  approval's `Actor`), map its kind to the app's declared
+  `audit.ActorKind` in one adapter.
 
 ## Recording
 
 ```go
 const reasonClosedByHolder = "asked by the holder" // declared once, like the actions
 
-err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 	if err := q.WithTx(tx).CloseAccount(ctx, id); err != nil {
 		return err
 	}
-	return trail.Record(ctx, tx, auditRecord(AccountClose, staff(userID), account(id),
+	return trail.Record(ctx, tx, auditRecord(AccountClose, Staff.Of(userID), Account.Of(id),
 		map[Field]string{FieldState: "open"},
 		map[Field]string{FieldState: "closed"},
 		reasonClosedByHolder)) // a declared reason, never free text someone typed
@@ -150,28 +165,37 @@ err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
   key or code in `Before`, `After` or `Reason` (`WithPersonal` only hashes,
   and a keyed hash of a secret is still a lasting fingerprint of it). For a
   credential change, record the action with nil maps, or a key's id.
-- `Record` refuses, before it touches `tx`, a record with no actor kind, no
-  action or no subject type, and any string that isn't valid UTF-8 or holds a
+- `Record` refuses, before it touches `tx`, a record whose actor kind, action
+  or subject type is missing or isn't declared in this process, and any
+  string that isn't valid UTF-8 or holds a
   NUL byte. Its errors are plain Go errors, private: return them (the
   transaction rolls back) and let the app's own error declarations decide
   what people see.
-- An actor with no id of its own (`ActorSystem`, a job) leaves `ID` empty; a
-  subject that is the whole app (a global setting) leaves its `ID` empty.
+- An actor with no id of its own (the system, a job) is `System.Of("")`; a
+  subject that is the whole app (a global setting) has an empty id too.
 - Other packages' events reach the trail through an adapter the app writes.
   auth's `approval.Recorder` hands the app each proposal and decision in the
-  same `pgx.Tx`; its `EventKind` is a declared, typed action, so use it, not
-  a literal:
+  same `pgx.Tx`; declare an audit action for each of its
+  `EventKind`s, from approval's own constant and not a literal:
 
 ```go
+var approvalActions = map[approval.EventKind]audit.Action{
+	approval.Proposed:  audit.DeclareAction(string(approval.Proposed)),
+	approval.Approved:  audit.DeclareAction(string(approval.Approved)),
+	approval.Rejected:  audit.DeclareAction(string(approval.Rejected)),
+	approval.Withdrawn: audit.DeclareAction(string(approval.Withdrawn)),
+}
+
 type approvalAudit struct{ trail *audit.Trail }
 
 func (a approvalAudit) Record(ctx context.Context, tx pgx.Tx, e approval.Event) error {
 	return a.trail.Record(ctx, tx, audit.Record{
 		// actorKindOf and subjectTypeOf map approval's strings to the app's
-		// declared ActorKind and SubjectType, so BySubject and ByActor find these lines
-		Actor:   audit.Actor{Kind: string(actorKindOf(e.By.Kind)), ID: e.By.ID},
-		Action:  string(e.Kind), // approval.Proposed, Approved, Rejected, Withdrawn
-		Subject: audit.Subject{Type: string(subjectTypeOf(e.Proposal.Subject.Type)), ID: e.Proposal.Subject.ID},
+		// declared audit.ActorKind and audit.SubjectType, so BySubject and
+		// ByActor find these lines
+		Actor:   actorKindOf(e.By.Kind).Of(e.By.ID),
+		Action:  approvalActions[e.Kind], // a kind not in the map is refused, and rolls back
+		Subject: subjectTypeOf(e.Proposal.Subject.Type).Of(e.Proposal.Subject.ID),
 		// No Reason: a rejection's reason is free text a person typed. It is
 		// kept with the proposal already; don't copy it into the trail too.
 	})
@@ -182,33 +206,64 @@ func (a approvalAudit) Record(ctx context.Context, tx pgx.Tx, e approval.Event) 
 ## Reading
 
 ```go
-lines, next, err := trail.BySubject(ctx, pool, account(id), audit.Page{Limit: 20})
-if next != nil { // nil after the last page
-	lines, next, err = trail.BySubject(ctx, pool, account(id), *next) // the page after
+// every line of one account, a page at a time
+page := audit.Page{Limit: 20}
+for {
+	lines, next, err := trail.BySubject(ctx, pool, Account.Of(id), page)
+	if err != nil {
+		return err
+	}
+	for _, l := range lines {
+		show(l) // l.ID, l.At, l.Actor, l.Action, l.Before, l.After, l.Reason
+	}
+	if next == nil { // nil after the last page
+		return nil
+	}
+	page = *next
 }
-mine, _, err := trail.ByActor(ctx, pool, staff(userID), audit.Page{}) // a person's recent actions
-for _, l := range lines { /* l.ID, l.At, l.Actor, l.Action, l.Before, l.After, l.Reason */ }
 ```
+
+`trail.ByActor(ctx, pool, Staff.Of(userID), page)` gives a person's actions
+the same way.
 
 A staff page of the whole trail uses `List` with a `Filter`; every field that
 is set must match, and a zero `Filter` lists everything:
 
 ```go
 f := audit.Filter{
-	Actor:  audit.Actor{Kind: string(ActorStaff)}, // any staff member; set ID for one
-	Action: string(AccountClose),                 // exact match, no prefix
-	From:   from, Until: until,                   // From included, Until not
+	Actor:  audit.Actor{Kind: Staff}, // any staff member; Staff.Of(id) for one
+	Action: AccountClose,             // exact match, no prefix
+	From:   from, Until: until,       // From included, Until not
 }
-lines, next, err := trail.List(ctx, pool, f, audit.Page{})
-if next != nil {
-	lines, next, err = trail.List(ctx, pool, f, *next) // pass the same Filter again
+lines, next, err := trail.List(ctx, pool, f, page) // audit.Page{} for the first
+if err != nil {
+	return err // a filter List refuses, too
 }
+render(lines, next) // *next, with the same Filter, is the page after
 ```
 
 - In `List`'s `Filter`, `Actor` and `Subject` match by kind or type alone
   when `ID` is empty (every id of that kind), so to read only the lines
   with no id, such as the system's, use `ByActor` or `BySubject`; an
   `ID` without its kind or type is refused, and so is `Until` before `From`.
+- **A filter from a query string goes through `Lookup`**:
+
+  ```go
+  name := q.Get("action")
+  a, ok := audit.LookupAction(name)
+  if !ok && name != "" { // ok is false for a blank filter too
+  	return errUnknownAction // the app's own 400
+  }
+  f.Action = a
+  ```
+
+  A name that isn't declared gives a value that `List` refuses, so a check
+  left out is an error and never the whole trail; `""` gives the zero value,
+  which `List` ignores. `IsZero()` is true for both, so don't tell them apart
+  by it. `LookupActorKind` and `LookupSubjectType` do the same. `Actions()`,
+  `ActorKinds()` and `SubjectTypes()` fill the page's menus.
+- `BySubject` refuses a subject with no type and `ByActor` an actor with no
+  kind.
 - `From` and `Until` bound `At`, but pages stay keyed by `ID`.
 - `Schema` adds no index for action or time: an app with a large trail adds
   its own in a migration, such as on `(action, id)` or `(at)`.
@@ -219,7 +274,9 @@ if next != nil {
   value, `h, err := trail.Hash(v)` and compare with the stored field (in the
   app's own query on `before`/`after`, which are `jsonb`). `Hash` on a trail
   with no `WithPersonal` is `ErrNoKey`.
-- Compare `l.Action` with `string(AccountClose)`, never with a new literal.
+- Compare `l.Action == AccountClose`, never its `Name()` with a literal. A
+  line may hold a name an older release declared: it still reads, `Name()`
+  gives it, and it can filter `List`, but `Record` refuses it in a new line.
 - A line whose transaction commits after a page was read, with a lower id
   than that page's start, is missed by that walk, not lost from the table.
 
@@ -239,15 +296,26 @@ where they may create and drop schemas; without it they skip. An app tests
 the same way, against a real database with `audit.Schema` applied:
 
 ```go
-trail, _ := audit.New(
+trail, err := audit.New(
 	audit.WithClock(func() time.Time { return fixed }),
 	audit.WithPersonal("test", bytes.Repeat([]byte{1}, 32), personalFields...),
 )
+if err != nil {
+	t.Fatal(err)
+}
 // run the handler or service under test, then:
-lines, _, err := trail.BySubject(ctx, pool, account("7"), audit.Page{})
-// want one line, Action string(AccountClose), After[string(FieldState)] "closed",
-// and After[string(FieldEmail)] equal to the hash, not the address:
-want, err := trail.Hash("sara@toyshop.example")
+lines, _, err := trail.BySubject(ctx, pool, Account.Of("7"), audit.Page{})
+if err != nil {
+	t.Fatal(err)
+}
+hash, err := trail.Hash("sara@toyshop.example")
+if err != nil {
+	t.Fatal(err)
+}
+want := map[string]string{string(FieldState): "closed", string(FieldEmail): hash} // never the address
+if len(lines) != 1 || lines[0].Action != AccountClose || !maps.Equal(lines[0].After, want) {
+	t.Errorf("got %+v, want one %s with %v", lines, AccountClose, want)
+}
 ```
 
 - Test the rollback too: a change whose transaction fails leaves no line.
@@ -258,9 +326,10 @@ want, err := trail.Hash("sara@toyshop.example")
 
 ## Pitfalls
 
-- A literal action, kind, type or field name at a call site: a typo makes a
-  history page miss lines, or stores a personal field in the clear. Declare
-  once (above).
+- A `Declare` call outside a package-level `var`: a second run of the same
+  function or test panics, since a name is declared once per process.
+- A literal field name at a call site: a typo stores a personal field in the
+  clear. Declare it once (above).
 - Recording outside the change's transaction (after `Commit`, or on the
   pool): a crash between the two leaves a change with no line.
 - Personal data in `Action`, an id or `Reason`: only `Before`/`After` fields

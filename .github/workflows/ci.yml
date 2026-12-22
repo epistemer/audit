@@ -72,7 +72,9 @@ jobs:
           if [ "${{ matrix.os }}" = ubuntu-latest ] && [ -z "$AUDIT_TEST_DSN" ]; then
             echo "AUDIT_TEST_DSN is missing on Linux"; exit 1
           fi
-          go test -race ./...
+          # Twice in one process: names are declared once per process, so a
+          # test that declares one in its body panics the second time.
+          go test -race -count=2 ./...
 
   skills:
     name: Skills

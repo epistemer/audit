@@ -32,6 +32,15 @@
   also read the diff). Dated for release; `v0.2.0` is tagged on
   the merge.
 
+## 2026-12-16: declared names (v0.3.0, in review)
+
+- Actions, kinds of actor and types of record are typed values declared
+  once (interface amendment 2, breaking), after epistemer's rule that neozp
+  has no magic strings. Defaults are listed in the amendment. Stacked on
+  the `Filter` and `List` branch, so it is tagged `v0.3.0` after `v0.2.0`.
+  The tests declare the toy shop's names once; tested against PostgreSQL
+  16. Written by Claude: a cross-model review is owed before it merges.
+
 ## 2026-12-16: project skills for Claude and Gemini (docs and CI only)
 
 - **Asked by you:** "Add skills to the repos" (2026-12-16): the neozp skills
@@ -45,3 +54,39 @@
   (copies identical, the skill changed with the API, release tags listed).
 - **Next:** update the skill in the same pull request as any public API
   change.
+
+## 2026-12-22: the review of declared names (amendment 3)
+
+- Reviewed by Gemini Neon (High), the cross-model review amendment 2 waited
+  for. Fixed, each with a test that failed first: `Record` took names nobody
+  declares; an unchecked `Lookup` widened `List` to the whole trail; `ByActor`
+  and `BySubject` took an actor or subject with no kind or type; the tests
+  panicked on a second run in one process. The missing tests it listed are
+  added (old rows read back, JSON, the length limit, sorting, `-race`).
+- The fixes are Claude's, so they need a Gemini look before the merge; then
+  the `v0.3.0` tag. Tested against PostgreSQL 16.
+- The skill is updated for `v0.3.0` after its pull request (#4) merged:
+  declared values in place of the app's own named strings.
+- Neon read the skill and found gaps, now filled: `Lookup`'s `ok` is false for
+  a blank filter too, revoking rights holds only against a role that doesn't
+  own the table, and the examples dropped errors an agent would copy. Nothing
+  but a cross-model look checks a skill's sentences.
+
+### Postmortem
+
+1. **`Record` wrote undeclared names.** *How it got in:* amendment 2 took a
+   typed value as proof that its name was declared, and dropped the check of
+   the text, while the same change let reading build that type from any stored
+   name. *Why nothing caught it:* every test read back only lines it had
+   written with declared names. *What catches it now:*
+   `TestLinesWithUndeclaredNames` inserts an old line with SQL, reads it and
+   writes each of its names back.
+2. **A misspelled filter showed the whole trail.** *How it got in:* the zero
+   value meant two things, "left unset" to `List` and "not found" from
+   `Lookup`. The amendment stated both rules and never put them together.
+   *Why nothing caught it:* `Lookup`'s miss was tested alone, not passed on to
+   `List`. *What catches it now:* `TestUnknownNamesDontWidenList`.
+3. **The tests panicked with `-count=2`.** *How it got in:* the tests declared
+   names in their bodies, against the package's own rule to declare at package
+   level. *Why nothing caught it:* CI ran each test once per process. *What
+   catches it now:* CI runs them twice.
