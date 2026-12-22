@@ -90,3 +90,34 @@
    names in their bodies, against the package's own rule to declare at package
    level. *Why nothing caught it:* CI ran each test once per process. *What
    catches it now:* CI runs them twice.
+
+## 2026-12-22: declared fields (next release, v0.4.0)
+
+- epistemer approved issue #6: the fields of a change are declared, typed
+  values (`DeclareField`, `DeclarePersonal`, `Field.Is`, `Detail`), and
+  `WithPersonal` takes only the key. Breaking; interface amendment 4 lists the
+  defaults taken, and the changelog how to change an app's code.
+- What it removes, all by that approval: the `map[string]string` of `Before`
+  and `After`, and `WithPersonal`'s field names with its refusal of an empty
+  list.
+- Nothing stored changes: the tests hold the bytes that v0.3.0 itself gave the
+  database for one record, and compare a new line's columns with a line put in
+  as v0.3.0 wrote it, on PostgreSQL 16.
+- Declarations are one set per process, so an app that declares no personal
+  field is tested in a test binary of its own, `internal/keyless`.
+- Open, for epistemer: `Detail` has no `MarshalJSON`, so a `Line` encoded to
+  JSON gives `{}` for each detail.
+- Written by Claude: a cross-model review is owed before it merges, and then
+  the `v0.4.0` tag with the skill's tag line.
+
+### Postmortem
+
+A personal field with a misspelled name would be stored in the clear. *How it got
+in:* the locked interface named a personal field in two places, the map's key
+and `WithPersonal`, as strings that nothing compared. Amendment 2 typed three
+of the trail's names, and left this one to a note in the skill that asked each
+app to type it. *Why nothing caught it:* the tests spelled each name right, and
+a name that matches nothing in `WithPersonal` looks like any plain field.
+*What catches it now:* the compiler, since the declaration is the only place
+the name is written, and `New`, which refuses a trail with no key while a
+personal field is declared.

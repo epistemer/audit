@@ -13,11 +13,13 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
 | `Schema` | the SQL for the app's migration: table `audit_trail`, indexes by subject and by actor, triggers that refuse an update, delete or truncate (SQLSTATE `AU001`) |
 | `Action`, `ActorKind`, `SubjectType` | declared names (amendment 2): `DeclareAction`, `DeclareActorKind`, `DeclareSubjectType`; `Actions`, `ActorKinds`, `SubjectTypes`; `LookupAction`, `LookupActorKind`, `LookupSubjectType`; each has `Name`, `String`, `IsZero`, `MarshalText` |
 | `Actor{Kind ActorKind, ID}`, `Subject{Type SubjectType, ID}`, `ActorKind.Of(id)`, `SubjectType.Of(id)` | who did it and to what; ids are text, empty for the system or the whole app |
-| `Record` | actor, action, subject, `Before` and `After` (maps of text, either may be nil), reason |
-| `Line` | a `Record` with its `ID` and `At` |
+| `Field[T]`, `DeclareField(name, text, parse)`, `DeclarePersonal(name)`, `Field.Is(v)` | a declared field of a change, holding a `T` (amendment 4); a personal one is a `Field[string]` |
+| `Detail`: `Name`, `Text`, `Value`, `Format` | one field of a change; `Value` is the `T` its declaration reads from the text; `Format` (fmt's) prints no personal value |
+| `Record` | actor, action, subject, `Before` and `After` (`[]Detail`, either may be nil), reason |
+| `Line` | a `Record` with its `ID` and `At`; its details are sorted by name |
 | `New(opts...)`, `Option` | a `Trail`; it holds no connection |
 | `WithClock(now)` | the time of each line; without it, the transaction's `now()` |
-| `WithPersonal(keyID, key, fields...)` | fields stored as HMAC-SHA-256 under key (≥ 32 bytes), written `keyID:base64url` |
+| `WithPersonal(keyID, key)` | the key (≥ 32 bytes) for the declared personal fields: each is stored as its HMAC-SHA-256, written `keyID:base64url` |
 | `(*Trail).Record(ctx, pgx.Tx, Record)` | adds a line in the caller's transaction |
 | `(*Trail).Hash(value)`, `ErrNoKey` | what a personal value is stored as |
 | `Querier`, `Page{Before, Limit}` | what reading runs on (a tx, pool or conn); a page newest first |
@@ -33,15 +35,20 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
    `TRUNCATE`, fails with `AU001`. The triggers don't hold against the
    database's owner, who can drop them or set `session_replication_role` to
    `replica`; revoking the rights from the app's role does.
-3. A field named in `WithPersonal` never reaches the database in the clear,
-   in `Before` or `After`. `Action`, the ids and `Reason` are stored as given.
-   `New` refuses a second `WithPersonal`, so no field set replaces another.
+3. The value of a field declared with `DeclarePersonal` never reaches the
+   database in the clear, in `Before` or `After`, nor an error's text, nor
+   what fmt prints of a `Detail` or a `Record` (a log line, say). Only `Text`
+   and `Value` give it, on the `Detail` that `Is` made. `Action`, the ids and
+   `Reason` are stored as given. `New` refuses a trail without `WithPersonal`
+   while a personal field is declared, and a second `WithPersonal`.
 4. `Record` refuses a record with no actor kind, no action or no subject type,
-   with one this process doesn't declare (amendment 3),
-   or with a string that isn't valid UTF-8 or holds a NUL byte, before it
-   touches the transaction. An action, kind or type can only be made by its
+   with one this process doesn't declare (amendment 3), with a `Detail` that
+   no field declared in this process made, with one field twice in `Before` or
+   twice in `After` (amendment 4), or with a string that isn't valid UTF-8 or
+   holds a NUL byte, before it touches the transaction. An action, kind or type can only be made by its
    `Declare` function (which panics on a bad or repeated name), by `Lookup`
-   of a declared name, or by reading the trail, so a misspelled one doesn't
+   of a declared name, or by reading the trail, and a `Detail` only by a
+   declared field's `Is` or by reading the trail, so a misspelled one doesn't
    compile.
 5. Pages, `List`'s included, are ordered by `ID`, newest first; `Limit` is 50 when zero or less
    and at most 500, and the next page carries the limit used. A line whose
@@ -116,3 +123,33 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
      changes.
    - `ByActor` refuses an actor with no kind and `BySubject` a subject with
      no type, as `Record` and `List` do; they used to return no lines.
+
+4. **2026-12-22, declared fields (breaking, the next release, v0.4.0).**
+   epistemer approved the proposal in issue #6: amendment 2 left the details of
+   a line as text for both halves, so a misspelled field compiled, a misspelled
+   personal one was stored in the clear, and a page couldn't tell an amount
+   from a count. `Record.Before` and `After` change from `map[string]string` to
+   `[]Detail`, made by `Field.Is`, and `WithPersonal` loses its field names to
+   `DeclarePersonal`. As approved: the compiler refuses a misspelled field or a
+   value of another type, `New` needs `WithPersonal` while a personal field is
+   declared, and `Record` refuses a name given twice. Defaults taken, listed
+   for epistemer:
+   - `Declare`'s rules are amendment 2's: the same names, and a panic on a bad
+     or repeated one, or on a nil `text` or `parse`. Fields and personal
+     fields share one set of names, separate from the other three.
+   - `Schema` and what is stored are unchanged, byte for byte: a JSON object of
+     name to text, SQL `NULL` for nil, `{}` for an empty slice. No migration.
+   - `Record` also refuses a field this process doesn't declare (one read from
+     an older release's line), as amendment 3 does for the other names.
+   - A `Line`'s details are sorted by name. `Value` is the stored text, a
+     string, for a personal field's hash, for a name this process doesn't
+     declare, and for a text its `parse` refuses, such as a form an older
+     release wrote: one old line never fails a page.
+   - `WithPersonal` is accepted while no personal field is declared, so `Hash`
+     still finds what an older release stored.
+   - `Detail` has one method the proposal didn't list, `Format`, which fmt
+     needs to print a personal field without its value.
+   - A personal `Detail` read from a `Line` and recorded again has its hash
+     hashed, as v0.3.0 did: `Record` can't tell a hash from a value.
+   - A `Detail` encodes to JSON as `{}`, where the maps encoded as they were.
+     A `MarshalJSON` would be a new exported name, so it waits for epistemer.

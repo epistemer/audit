@@ -1,36 +1,36 @@
 ---
 name: audit
-description: How to use audit (github.com/epistemer/audit), neozp's append-only audit trail, which records who did what to which record, when and why, with the values before and after, in the app's own PostgreSQL transaction. Use it when adding the audit_trail table to an app's migrations (audit.Schema, revoking UPDATE, DELETE and TRUNCATE, SQLSTATE AU001), making a Trail (audit.New, WithPersonal, WithClock), recording a change in the same pgx.Tx as the change (Trail.Record, Record, Actor, Subject, Before and After), declaring the app's actions, actor kinds and subject types (DeclareAction, DeclareActorKind, DeclareSubjectType, Of, LookupAction, Actions) and its personal field names once as typed values, keeping personal data out of the trail as a keyed hash (WithPersonal, Hash, ErrNoKey, key ids and rotation), showing a record's history or a person's recent actions (BySubject, ByActor, Page, Line, Querier), a staff page of the whole trail filtered by who, record, action and date (Filter, List), writing other packages' events (auth/approval's Recorder) into the trail through an adapter, or testing against PostgreSQL.
+description: How to use audit (github.com/epistemer/audit), neozp's append-only audit trail, which records who did what to which record, when and why, with the values before and after, in the app's own PostgreSQL transaction. Use it when adding the audit_trail table to an app's migrations (audit.Schema, revoking UPDATE, DELETE and TRUNCATE, SQLSTATE AU001), making a Trail (audit.New, WithPersonal, WithClock), recording a change in the same pgx.Tx as the change (Trail.Record, Record, Actor, Subject, Before and After), declaring the app's actions, actor kinds and subject types (DeclareAction, DeclareActorKind, DeclareSubjectType, Of, LookupAction, Actions) and the fields of its changes (DeclareField, DeclarePersonal, Field.Is, Detail, Value) once as typed values, keeping personal data out of the trail as a keyed hash (DeclarePersonal, WithPersonal, Hash, ErrNoKey, key ids and rotation), upgrading an app from v0.3.0's maps, showing a record's history or a person's recent actions (BySubject, ByActor, Page, Line, Querier), a staff page of the whole trail filtered by who, record, action and date (Filter, List), writing other packages' events (auth/approval's Recorder) into the trail through an adapter, or testing against PostgreSQL.
 ---
 
 # Using audit
 
-Written for **audit v0.3.0**: the locked interface plus amendments 1 to 3.
-v0.3.0 is breaking: an action, an actor's kind and a subject's type are
-declared values, not strings, so the examples here don't compile on v0.2.0
-(the table is unchanged). Look at the version in the app's go.mod: on v0.2.0,
-upgrade first or go by that version's `go doc`; if it's newer than v0.3.0,
-read the repo's CHANGELOG.md.
+Written for the **next release, v0.4.0**: the locked interface plus amendments
+1 to 4. v0.4.0 is breaking: the fields of a change are declared values, not
+the keys of a map, so the examples here don't compile on v0.3.0 (the table is
+unchanged; see "Upgrading from v0.3.0"). Look at the version in the app's
+go.mod: on v0.3.0 or older, upgrade first or go by that version's `go doc`;
+if it's newer than v0.4.0, read the repo's CHANGELOG.md.
 The source is https://github.com/epistemer/audit; docs/interface.md is the
 full contract (locked) and neozp ADR 0003 the design. audit imports no other
 neozp package, only `github.com/jackc/pgx/v5`, so it needs no other skill;
 load `auth` only for the approval adapter below, and `cfgx` for the key.
 
 Release tags this skill is written for: `v0.2.0`, `v0.3.0`. (CI wants every
-tag from this skill's first on that line; the text is v0.3.0's.)
+tag from this skill's first on that line; v0.4.0 joins it when it is tagged.)
 
 ## The model
 
 - A **line** is one thing done to one subject: an `Actor{Kind, ID}`, an
-  `Action`, a `Subject{Type, ID}`, `Before` and `After` (small maps of the
-  changed fields, as text) and a `Reason`. The trail adds its `ID` and `At`.
+  `Action`, a `Subject{Type, ID}`, `Before` and `After` (a `[]Detail` each: the
+  few changed fields with their values) and a `Reason`. The trail adds its `ID` and `At`.
 - **A line commits with the change it describes.** `Record` writes only
   through the `pgx.Tx` it's given: a change that rolls back leaves no line,
   one that commits always has one.
 - **Append-only.** The package has no update or delete, and `Schema`'s
   triggers refuse an `UPDATE`, `DELETE` or `TRUNCATE` with SQLSTATE `AU001`.
-- **Personal data is never stored in the clear.** A field named in
-  `WithPersonal` is stored as `keyID:` + HMAC-SHA-256 in base64url; destroy
+- **Personal data is never stored in the clear.** A field declared with
+  `DeclarePersonal` is stored as `keyID:` + HMAC-SHA-256 in base64url; destroy
   the key and no hash can be tied to a value again, so the trail can outlive
   the personal data.
 - A `Trail` holds no connection: each call takes the transaction, pool or
@@ -47,8 +47,8 @@ tag from this skill's first on that line; the text is v0.3.0's.)
 //   revoke update, delete, truncate on audit_trail from app_role;
 
 trail, err := audit.New(
-	// the key: a cfgx Secret of at least 32 bytes; personalFields: below
-	audit.WithPersonal("k1", cfg.AuditKey().Bytes(), personalFields...),
+	// a cfgx Secret of at least 32 bytes, for every DeclarePersonal field
+	audit.WithPersonal("k1", cfg.AuditKey().Bytes()),
 )
 if err != nil {
 	return err
@@ -69,17 +69,17 @@ accounts := newAccounts(pool, trail) // hand it to the services that record
 - `WithClock(now)` sets each line's time; without it a line takes its
   transaction's `now()` (the time the transaction started, so every line of
   one transaction shares it). Order is by `ID`, never by `At`.
-- `New` returns an error for a nil clock, a second `WithPersonal`, an empty
-  key id or one with a colon, a key shorter than 32 bytes, or no fields.
-  Name every personal field in one `WithPersonal`.
+- `New` returns an error for a trail without `WithPersonal` while any personal
+  field is declared in the process (it names them), for a second
+  `WithPersonal`, an empty key id or one with a colon, a key shorter than 32
+  bytes, or a nil clock.
 
 ## Names: declare once
 
 An action, a kind of actor and a type of record are values of
-`audit.Action`, `audit.ActorKind` and `audit.SubjectType`, each declared once
-at package level. A literal in their place doesn't compile. The keys of
-`Before`/`After` and `WithPersonal`'s field names are still **plain strings**:
-give them a named type of the app's own.
+`audit.Action`, `audit.ActorKind` and `audit.SubjectType`, and a field of a
+change is an `audit.Field[T]`, each declared once at package level. A literal
+in their place, or a value of another type in a field, doesn't compile.
 
 ```go
 var (
@@ -90,47 +90,59 @@ var (
 	System = audit.DeclareActorKind("system")
 
 	Account = audit.DeclareSubjectType("account")
+
+	// a name, how the trail stores the value, and how it reads it back
+	State = audit.DeclareField("state", AccountState.Text, ParseAccountState)
+	Limit = audit.DeclareField("limit", Cents.Text, ParseCents)
+	Email = audit.DeclarePersonal("email") // a Field[string], stored as its hash
+	Phone = audit.DeclarePersonal("phone")
 )
 
-type Field string // a key of Before and After
+type Cents int64
 
-const (
-	FieldState Field = "state"
-	FieldEmail Field = "email" // personal: named in WithPersonal
-	FieldPhone Field = "phone" // personal
-)
+func (c Cents) Text() string { return strconv.FormatInt(int64(c), 10) }
 
-var personalFields = []string{string(FieldEmail), string(FieldPhone)} // WithPersonal("k1", key, personalFields...)
-
-func auditRecord(a audit.Action, by audit.Actor, s audit.Subject, before, after map[Field]string, why string) audit.Record {
-	return audit.Record{Actor: by, Action: a, Subject: s,
-		Before: fields(before), After: fields(after), Reason: why}
+func ParseCents(s string) (Cents, error) {
+	n, err := strconv.ParseInt(s, 10, 64)
+	return Cents(n), err
 }
 
-func fields(m map[Field]string) map[string]string {
-	if m == nil {
-		return nil // nil stays nil: a record created, or removed
+type AccountState string
+
+const (
+	Open   AccountState = "open"
+	Closed AccountState = "closed"
+)
+
+func (s AccountState) Text() string { return string(s) }
+
+func ParseAccountState(s string) (AccountState, error) {
+	switch st := AccountState(s); st {
+	case Open, Closed:
+		return st, nil
 	}
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[string(k)] = v
-	}
-	return out
+	return "", fmt.Errorf("account state %q", s)
 }
 ```
 
 - `Staff.Of(id)` is an `Actor` and `Account.Of(id)` a `Subject`.
 - A name is 1 to 64 bytes of `a-z`, `0-9`, `.`, `_`, `-`, starting with a
   letter. Each `Declare` panics on a bad name or one declared twice, so call
-  it only in a package-level `var`, in tests too. The three sets are
-  separate.
-- Each type has `Name()`, `String()`, `IsZero()` and `MarshalText`, and no
-  `UnmarshalText`: text becomes one only through `Lookup` (see Reading).
-- Fields matter most: **a field name that doesn't match
-  `WithPersonal`'s exactly is stored in the clear.** One declared `Field`,
-  used in both places, makes that a compile-time fact.
-- Actions, kinds and types are stored in the table and read back by pages
-  and reports: treat them as permanent, like i18n keys.
+  it only in a package-level `var`, in tests too. The four sets are
+  separate; fields and personal fields share one. `DeclareField` panics on a
+  nil function too.
+- **A field that holds personal data is declared with `DeclarePersonal`**, and
+  `New` then insists on a key. Nothing else marks it: one declared with
+  `DeclareField` is stored in the clear, for good.
+- **The text a field stores is permanent.** Make it exact (cents, a decimal's
+  digits, an RFC 3339 time), not what a page shows. If it must change, keep
+  `parse` reading the old form too: a text `parse` refuses still shows, but as
+  a plain string.
+- An action, a kind and a type each have `Name()`, `String()`, `IsZero()` and
+  `MarshalText`, and no `UnmarshalText`: text becomes one only through
+  `Lookup` (see Reading).
+- The names of actions, kinds, types and fields are stored in the table and
+  read back by pages and reports: treat them as permanent, like i18n keys.
 - When another neozp package hands the app an actor (auth's session user, an
   approval's `Actor`), map its kind to the app's declared
   `audit.ActorKind` in one adapter.
@@ -144,10 +156,14 @@ return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 	if err := q.WithTx(tx).CloseAccount(ctx, id); err != nil {
 		return err
 	}
-	return trail.Record(ctx, tx, auditRecord(AccountClose, Staff.Of(userID), Account.Of(id),
-		map[Field]string{FieldState: "open"},
-		map[Field]string{FieldState: "closed"},
-		reasonClosedByHolder)) // a declared reason, never free text someone typed
+	return trail.Record(ctx, tx, audit.Record{
+		Actor:   Staff.Of(userID),
+		Action:  AccountClose,
+		Subject: Account.Of(id),
+		Before:  []audit.Detail{State.Is(Open), Limit.Is(old.Limit)},
+		After:   []audit.Detail{State.Is(Closed), Limit.Is(0)},
+		Reason:  reasonClosedByHolder, // declared, never free text someone typed
+	})
 })
 ```
 
@@ -155,7 +171,9 @@ return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
   own or after the commit: that is the whole guarantee.
 - `Before` nil for a record created, `After` nil for one removed, both nil
   for an act that changes no field (staff opened a record). Put only the
-  fields that changed, as text, so a decimal stays exact (`amount.String()`).
+  fields that changed, each once; their order isn't kept.
+- A personal field takes the value itself, `Phone.Is(phone)`; `Record` hashes
+  it. Don't hash it first.
 - `Action`, the ids and `Reason` are stored as given: **no personal data in
   them** (no email as a subject id, no name in a reason). Don't pass text a
   person typed into `Reason`: the line is append-only, so whatever it holds
@@ -164,13 +182,15 @@ return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 - **No secrets anywhere in a line**: no password or its hash, token, API
   key or code in `Before`, `After` or `Reason` (`WithPersonal` only hashes,
   and a keyed hash of a secret is still a lasting fingerprint of it). For a
-  credential change, record the action with nil maps, or a key's id.
+  credential change, record the action with nil `Before` and `After`, or a
+  key's id.
 - `Record` refuses, before it touches `tx`, a record whose actor kind, action
-  or subject type is missing or isn't declared in this process, and any
-  string that isn't valid UTF-8 or holds a
-  NUL byte. Its errors are plain Go errors, private: return them (the
-  transaction rolls back) and let the app's own error declarations decide
-  what people see.
+  or subject type is missing or isn't declared in this process, a zero
+  `Detail` or one of a field this process doesn't declare, one field twice in
+  `Before` or twice in `After`, and any string that isn't valid UTF-8 or holds
+  a NUL byte. Its errors never hold a field's text; they are plain Go errors,
+  private: return them (the transaction rolls back) and let the app's own
+  error declarations decide what people see.
 - An actor with no id of its own (the system, a job) is `System.Of("")`; a
   subject that is the whole app (a global setting) has an empty id too.
 - Other packages' events reach the trail through an adapter the app writes.
@@ -223,6 +243,25 @@ for {
 }
 ```
 
+Each of `l.Before` and `l.After` is sorted by name. **Show a detail by the type
+of its `Value`**, never by comparing its name:
+
+```go
+for _, d := range l.After {
+	switch v := d.Value().(type) {
+	case Cents: // the T of its declaration
+		showAmount(d.Name(), v)
+	case AccountState:
+		showState(d.Name(), v) // its translated name
+	default: // a hash, a name this app no longer declares, a text parse refuses
+		showText(d.Name(), d.Text())
+	}
+}
+```
+
+Always keep the `default`: `Value` is the stored text, a `string`, in those
+three cases, so one old line never fails a page.
+
 `trail.ByActor(ctx, pool, Staff.Of(userID), page)` gives a person's actions
 the same way.
 
@@ -274,6 +313,11 @@ render(lines, next) // *next, with the same Filter, is the page after
   value, `h, err := trail.Hash(v)` and compare with the stored field (in the
   app's own query on `before`/`after`, which are `jsonb`). `Hash` on a trail
   with no `WithPersonal` is `ErrNoKey`.
+- A `Detail` prints (`%v`, a log line) as `limit:500`, and a personal one as
+  `phone:(personal)`, so logging a `Record` shows no personal value. `Text`
+  and `Value` of a detail that `Is` has just made do give it: don't log those.
+- A `Detail` encodes to JSON as `{}`: build an API's answer from `Name` and
+  `Text`.
 - Compare `l.Action == AccountClose`, never its `Name()` with a literal. A
   line may hold a name an older release declared: it still reads, `Name()`
   gives it, and it can filter `List`, but `Record` refuses it in a new line.
@@ -298,7 +342,7 @@ the same way, against a real database with `audit.Schema` applied:
 ```go
 trail, err := audit.New(
 	audit.WithClock(func() time.Time { return fixed }),
-	audit.WithPersonal("test", bytes.Repeat([]byte{1}, 32), personalFields...),
+	audit.WithPersonal("test", bytes.Repeat([]byte{1}, 32)),
 )
 if err != nil {
 	t.Fatal(err)
@@ -312,11 +356,23 @@ hash, err := trail.Hash("sara@toyshop.example")
 if err != nil {
 	t.Fatal(err)
 }
-want := map[string]string{string(FieldState): "closed", string(FieldEmail): hash} // never the address
-if len(lines) != 1 || lines[0].Action != AccountClose || !maps.Equal(lines[0].After, want) {
-	t.Errorf("got %+v, want one %s with %v", lines, AccountClose, want)
+if len(lines) != 1 || lines[0].Action != AccountClose || len(lines[0].After) != 2 {
+	t.Fatalf("got %+v, want one %s with two fields", lines, AccountClose)
+}
+email, state := lines[0].After[0], lines[0].After[1] // sorted by name
+if email.Name() != "email" || email.Text() != hash { // never the address
+	t.Errorf("email is stored as %q, want its hash", email.Text())
+}
+if state != State.Is(Closed) {
+	t.Errorf("state = %v, want %v", state, State.Is(Closed))
 }
 ```
+
+- `==` on two details of a plain field compares name and value (use
+  `reflect.DeepEqual` where the field's type isn't comparable, or `==`
+  panics). Compare a personal one by `Text`, with `Hash`.
+- Declarations are one set per process: a test binary whose packages declare a
+  personal field can't make a trail without `WithPersonal`.
 
 - Test the rollback too: a change whose transaction fails leaves no line.
 - An `UPDATE` or `DELETE` on `audit_trail` that matches a row fails with a
@@ -324,17 +380,34 @@ if len(lines) != 1 || lines[0].Action != AccountClose || !maps.Equal(lines[0].Af
   one that matches none succeeds: insert a line first). `TRUNCATE` always
   fails.
 
+## Upgrading from v0.3.0
+
+The table and what it holds don't change, so there is no migration.
+
+1. Declare each key that `Before` and `After` used, with the same name and the
+   same text as now, so old lines read back as values. A key that breaks the
+   name rules can't be declared: its old lines still read, as text, and new
+   lines need a new name.
+2. Declare **each name the old `WithPersonal` listed** with `DeclarePersonal`,
+   and drop the names from the call. Check that list by hand: the compiler
+   can't tell that a field is personal.
+3. `After: map[string]string{"limit": c.Text()}` becomes
+   `After: []audit.Detail{Limit.Is(c)}`. Delete the app's own named string type
+   for keys and its converter to `map[string]string`.
+4. `line.After["limit"]` becomes a loop over the details (Reading), and so does
+   any JSON made from a `Line`.
+
 ## Pitfalls
 
 - A `Declare` call outside a package-level `var`: a second run of the same
   function or test panics, since a name is declared once per process.
-- A literal field name at a call site: a typo stores a personal field in the
-  clear. Declare it once (above).
+- A personal field declared with `DeclareField`: it is stored in the clear.
+- Recording a personal detail read from a `Line`: it holds the hash, which is
+  hashed again, and no search finds it. Give `Is` the value.
 - Recording outside the change's transaction (after `Commit`, or on the
   pool): a crash between the two leaves a change with no line.
-- Personal data in `Action`, an id or `Reason`: only `Before`/`After` fields
-  named in `WithPersonal` are hashed. Secrets go in no field at all.
-- Two `WithPersonal` options: `New` refuses it; name every field in one.
+- Personal data in `Action`, an id or `Reason`: only fields
+  declared with `DeclarePersonal` are hashed. Secrets go in no field at all.
 - Relying on the triggers alone: revoke `UPDATE`, `DELETE` and `TRUNCATE`
   from the app's role.
 - Sorting by `At`: lines of one transaction share it. Sort by `ID`.
