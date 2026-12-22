@@ -336,6 +336,8 @@ func TestRefusals(t *testing.T) {
 	for name, o := range map[string]audit.Option{
 		"empty key id":    audit.WithPersonal("", key),
 		"colon in key id": audit.WithPersonal("k:1", key),
+		"NUL in key id":   audit.WithPersonal("k\x001", key),
+		"bad UTF-8 id":    audit.WithPersonal("k\xff1", key),
 		"short key":       audit.WithPersonal("k1", key[:31]),
 		"no clock":        audit.WithClock(nil),
 	} {

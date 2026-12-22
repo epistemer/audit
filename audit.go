@@ -141,7 +141,7 @@ func WithClock(now func() time.Time) Option {
 //
 // key is at least 32 bytes, such as a cfgx Secret. keyID names it in each
 // hash, so a later key can be told apart from this one; it is not empty and
-// holds no colon. The key is never logged or stored.
+// holds no colon, no NUL and only valid UTF-8. The key is never logged or stored.
 //
 // New refuses a second WithPersonal. It takes one while no personal field is
 // declared: Hash then still finds what an older release stored.
@@ -154,6 +154,11 @@ func WithPersonal(keyID string, key []byte) Option {
 			return fmt.Errorf("audit: key id %q is empty or holds a colon", keyID)
 		case len(key) < 32:
 			return errors.New("audit: the personal-data key is shorter than 32 bytes")
+		}
+		// It is part of every hash, so it reaches PostgreSQL after Record has
+		// checked the values.
+		if err := storable("key id", keyID); err != nil {
+			return fmt.Errorf("audit: %w", err)
 		}
 		t.keyID, t.key = keyID, append([]byte(nil), key...)
 		return nil

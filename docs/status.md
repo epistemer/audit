@@ -107,8 +107,8 @@
   field is tested in a test binary of its own, `internal/keyless`.
 - Open, for epistemer: `Detail` has no `MarshalJSON`, so a `Line` encoded to
   JSON gives `{}` for each detail.
-- Written by Claude: a cross-model review is owed before it merges, and then
-  the `v0.4.0` tag with the skill's tag line.
+- Written by Claude, reviewed by Gemini Neon (below). The `v0.4.0` tag follows
+  the merge.
 
 ### Postmortem
 
@@ -121,3 +121,11 @@ a name that matches nothing in `WithPersonal` looks like any plain field.
 *What catches it now:* the compiler, since the declaration is the only place
 the name is written, and `New`, which refuses a trail with no key while a
 personal field is declared.
+
+**Gemini Neon's review** (at 70a7d20) was clean but for one low finding, fixed:
+`WithPersonal` took a key id with a NUL byte or bad UTF-8. The strings of a
+record were checked already and the key id wasn't, because it comes from
+the app's settings and not from a record; nobody asked what else ends up in the
+stored text. It is checked where it is given now. The ids, the reason, the
+names and the values are the only other texts that are stored, and each has its
+check.

@@ -30,6 +30,12 @@ It changes how a record's fields are written.
   `Name`, `Text` and `Value`: a page switches on the type of `Value` to show an
   amount as an amount. A `Detail` prints without a personal field's value.
 
+### Fixed
+- `WithPersonal` refuses a key id that holds a NUL byte or isn't valid UTF-8.
+  It is part of every stored hash and nothing checked it, so a NUL aborted the
+  app's transaction, and a hash with bad UTF-8 was stored as one that `Hash`
+  never gives.
+
 ### How to change your code
 1. List every key you put in `Before` and `After`, and declare each once at
    package level: `Price = audit.DeclareField("price", Cents.Text, ParseCents)`.
