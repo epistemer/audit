@@ -7,8 +7,10 @@ description: How to use audit (github.com/epistemer/audit), neozp's append-only 
 
 Written for **audit v0.3.0**: the locked interface plus amendments 1 to 3.
 v0.3.0 is breaking: an action, an actor's kind and a subject's type are
-declared values, not strings, so the examples here don't compile on v0.2.0;
-the table is unchanged. Look at the version in the app's go.mod; if it's newer, read the repo's CHANGELOG.md.
+declared values, not strings, so the examples here don't compile on v0.2.0
+(the table is unchanged). Look at the version in the app's go.mod: on v0.2.0,
+upgrade first or go by that version's `go doc`; if it's newer than v0.3.0,
+read the repo's CHANGELOG.md.
 The source is https://github.com/epistemer/audit; docs/interface.md is the
 full contract (locked) and neozp ADR 0003 the design. audit imports no other
 neozp package, only `github.com/jackc/pgx/v5`, so it needs no other skill;
@@ -53,11 +55,13 @@ if err != nil {
 ```
 
 - The triggers guard against a mistake in the app's code, not against the
-  table's owner, who can drop them, or a superuser, who can also skip them
-  with `session_replication_role`. **Revoke the rights from the role the app
-  connects as.** That holds only if the role doesn't own `audit_trail`, isn't
-  a member of the role that does, and isn't a superuser: an owner can grant
-  the rights back to itself. So run migrations as another role.
+  table's owner, who can drop them, or a superuser (or a role granted `SET` on
+  `session_replication_role`), who can skip them. **Revoke the rights from the
+  role the app connects as.** That holds only if the role isn't a superuser,
+  owns neither `audit_trail` nor its schema, isn't a member of a role that
+  does, and doesn't get the rights through `PUBLIC` or another role: an owner
+  can grant them back to itself, or drop the table. So run migrations as
+  another role.
 - `Schema` is also sqlc's schema for `audit_trail` if the app reads the
   table with its own queries.
 - `WithClock(now)` sets each line's time; without it a line takes its
@@ -200,18 +204,25 @@ func (a approvalAudit) Record(ctx context.Context, tx pgx.Tx, e approval.Event) 
 ## Reading
 
 ```go
-lines, next, err := trail.BySubject(ctx, pool, Account.Of(id), audit.Page{Limit: 20})
-if err != nil {
-	return err
+// every line of one account, a page at a time
+page := audit.Page{Limit: 20}
+for {
+	lines, next, err := trail.BySubject(ctx, pool, Account.Of(id), page)
+	if err != nil {
+		return err
+	}
+	for _, l := range lines {
+		show(l) // l.ID, l.At, l.Actor, l.Action, l.Before, l.After, l.Reason
+	}
+	if next == nil { // nil after the last page
+		return nil
+	}
+	page = *next
 }
-for _, l := range lines { /* l.ID, l.At, l.Actor, l.Action, l.Before, l.After, l.Reason */ }
-if next != nil { // nil after the last page
-	lines, next, err = trail.BySubject(ctx, pool, Account.Of(id), *next) // the page after; check err again
-}
-
-// a person's recent actions, the same way
-lines, next, err = trail.ByActor(ctx, pool, Staff.Of(userID), audit.Page{})
 ```
+
+`trail.ByActor(ctx, pool, Staff.Of(userID), page)` gives a person's actions
+the same way.
 
 A staff page of the whole trail uses `List` with a `Filter`; every field that
 is set must match, and a zero `Filter` lists everything:
@@ -222,13 +233,11 @@ f := audit.Filter{
 	Action: AccountClose,             // exact match, no prefix
 	From:   from, Until: until,       // From included, Until not
 }
-lines, next, err := trail.List(ctx, pool, f, audit.Page{})
+lines, next, err := trail.List(ctx, pool, f, page) // audit.Page{} for the first
 if err != nil {
 	return err // a filter List refuses, too
 }
-if next != nil {
-	lines, next, err = trail.List(ctx, pool, f, *next) // pass the same Filter again; check err again
-}
+render(lines, next) // *next, with the same Filter, is the page after
 ```
 
 - In `List`'s `Filter`, `Actor` and `Subject` match by kind or type alone
