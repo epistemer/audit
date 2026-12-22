@@ -16,7 +16,8 @@ full contract (locked) and neozp ADR 0003 the design. audit imports no other
 neozp package, only `github.com/jackc/pgx/v5`, so it needs no other skill;
 load `auth` only for the approval adapter below, and `cfgx` for the key.
 
-Release tags this skill is written for: `v0.2.0`, `v0.3.0`.
+Release tags this skill is written for: `v0.2.0`, `v0.3.0`. (CI wants every
+tag from this skill's first on that line; the text is v0.3.0's.)
 
 ## The model
 
@@ -52,6 +53,7 @@ trail, err := audit.New(
 if err != nil {
 	return err
 }
+accounts := newAccounts(pool, trail) // hand it to the services that record
 ```
 
 - The triggers guard against a mistake in the app's code, not against the
@@ -138,7 +140,7 @@ func fields(m map[Field]string) map[string]string {
 ```go
 const reasonClosedByHolder = "asked by the holder" // declared once, like the actions
 
-err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 	if err := q.WithTx(tx).CloseAccount(ctx, id); err != nil {
 		return err
 	}
@@ -306,11 +308,13 @@ lines, _, err := trail.BySubject(ctx, pool, Account.Of("7"), audit.Page{})
 if err != nil {
 	t.Fatal(err)
 }
-// want one line, Action AccountClose, After[string(FieldState)] "closed",
-// and After[string(FieldEmail)] equal to the hash, not the address:
-want, err := trail.Hash("sara@toyshop.example")
+hash, err := trail.Hash("sara@toyshop.example")
 if err != nil {
 	t.Fatal(err)
+}
+want := map[string]string{string(FieldState): "closed", string(FieldEmail): hash} // never the address
+if len(lines) != 1 || lines[0].Action != AccountClose || !maps.Equal(lines[0].After, want) {
+	t.Errorf("got %+v, want one %s with %v", lines, AccountClose, want)
 }
 ```
 
