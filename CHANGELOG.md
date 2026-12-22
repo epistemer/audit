@@ -5,7 +5,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-22
 
 ### Changed (breaking)
 - `Record.Action` and `Filter.Action` are now `Action`, `Actor.Kind` is
