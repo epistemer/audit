@@ -67,6 +67,10 @@
   the `v0.3.0` tag. Tested against PostgreSQL 16.
 - The skill is updated for `v0.3.0` after its pull request (#4) merged:
   declared values in place of the app's own named strings.
+- Neon read the skill and found gaps, now filled: `Lookup`'s `ok` is false for
+  a blank filter too, revoking rights holds only against a role that doesn't
+  own the table, and the examples dropped errors an agent would copy. Nothing
+  but a cross-model look checks a skill's sentences.
 
 ### Postmortem
 

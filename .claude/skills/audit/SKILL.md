@@ -7,8 +7,8 @@ description: How to use audit (github.com/epistemer/audit), neozp's append-only 
 
 Written for **audit v0.3.0**: the locked interface plus amendments 1 to 3.
 v0.3.0 is breaking: an action, an actor's kind and a subject's type are
-declared values, not strings; the table is unchanged. Look at
-the version in the app's go.mod; if it's newer, read the repo's CHANGELOG.md.
+declared values, not strings, so the examples here don't compile on v0.2.0;
+the table is unchanged. Look at the version in the app's go.mod; if it's newer, read the repo's CHANGELOG.md.
 The source is https://github.com/epistemer/audit; docs/interface.md is the
 full contract (locked) and neozp ADR 0003 the design. audit imports no other
 neozp package, only `github.com/jackc/pgx/v5`, so it needs no other skill;
@@ -38,19 +38,26 @@ Release tags this skill is written for: `v0.2.0`, `v0.3.0`.
 ```go
 // a migration of the app's own (neozp D17): up is audit.Schema; down is
 //   drop table audit_trail; drop function audit_trail_append_only();
-// and, in the same migration or the role setup:
+// and, in the same migration or the role setup, run by the role that owns
+// the table, which isn't the one the app connects as:
+//   grant select, insert on audit_trail to app_role;
 //   revoke update, delete, truncate on audit_trail from app_role;
 
 trail, err := audit.New(
 	// the key: a cfgx Secret of at least 32 bytes; personalFields: below
 	audit.WithPersonal("k1", cfg.AuditKey().Bytes(), personalFields...),
 )
+if err != nil {
+	return err
+}
 ```
 
 - The triggers guard against a mistake in the app's code, not against the
-  database's owner, who can drop them or set `session_replication_role` to
-  `replica`. **Revoke the rights from the role the app connects as**; that
-  is what holds.
+  table's owner, who can drop them, or a superuser, who can also skip them
+  with `session_replication_role`. **Revoke the rights from the role the app
+  connects as.** That holds only if the role doesn't own `audit_trail`, isn't
+  a member of the role that does, and isn't a superuser: an owner can grant
+  the rights back to itself. So run migrations as another role.
 - `Schema` is also sqlc's schema for `audit_trail` if the app reads the
   table with its own queries.
 - `WithClock(now)` sets each line's time; without it a line takes its
@@ -194,11 +201,16 @@ func (a approvalAudit) Record(ctx context.Context, tx pgx.Tx, e approval.Event) 
 
 ```go
 lines, next, err := trail.BySubject(ctx, pool, Account.Of(id), audit.Page{Limit: 20})
-if next != nil { // nil after the last page
-	lines, next, err = trail.BySubject(ctx, pool, Account.Of(id), *next) // the page after
+if err != nil {
+	return err
 }
-mine, _, err := trail.ByActor(ctx, pool, Staff.Of(userID), audit.Page{}) // a person's recent actions
 for _, l := range lines { /* l.ID, l.At, l.Actor, l.Action, l.Before, l.After, l.Reason */ }
+if next != nil { // nil after the last page
+	lines, next, err = trail.BySubject(ctx, pool, Account.Of(id), *next) // the page after; check err again
+}
+
+// a person's recent actions, the same way
+lines, next, err = trail.ByActor(ctx, pool, Staff.Of(userID), audit.Page{})
 ```
 
 A staff page of the whole trail uses `List` with a `Filter`; every field that
@@ -211,8 +223,11 @@ f := audit.Filter{
 	From:   from, Until: until,       // From included, Until not
 }
 lines, next, err := trail.List(ctx, pool, f, audit.Page{})
+if err != nil {
+	return err // a filter List refuses, too
+}
 if next != nil {
-	lines, next, err = trail.List(ctx, pool, f, *next) // pass the same Filter again
+	lines, next, err = trail.List(ctx, pool, f, *next) // pass the same Filter again; check err again
 }
 ```
 
@@ -221,12 +236,21 @@ if next != nil {
   with no id, such as the system's, use `ByActor` or `BySubject`; an
   `ID` without its kind or type is refused, and so is `Until` before `From`.
 - **A filter from a query string goes through `Lookup`**:
-  `a, ok := audit.LookupAction(q.Get("action"))`. A name that isn't declared
-  gives `false` and a value that `List` refuses, so an unchecked `ok` is an
-  error and never the whole trail; `""`, a filter left blank, gives the zero
-  value, which `List` ignores. `LookupActorKind` and `LookupSubjectType` do
-  the same. `Actions()`, `ActorKinds()` and `SubjectTypes()` fill the page's
-  menus.
+
+  ```go
+  name := q.Get("action")
+  a, ok := audit.LookupAction(name)
+  if !ok && name != "" { // ok is false for a blank filter too
+  	return errUnknownAction // the app's own 400
+  }
+  f.Action = a
+  ```
+
+  A name that isn't declared gives a value that `List` refuses, so a check
+  left out is an error and never the whole trail; `""` gives the zero value,
+  which `List` ignores. `IsZero()` is true for both, so don't tell them apart
+  by it. `LookupActorKind` and `LookupSubjectType` do the same. `Actions()`,
+  `ActorKinds()` and `SubjectTypes()` fill the page's menus.
 - `BySubject` refuses a subject with no type and `ByActor` an actor with no
   kind.
 - `From` and `Until` bound `At`, but pages stay keyed by `ID`.
@@ -261,15 +285,24 @@ where they may create and drop schemas; without it they skip. An app tests
 the same way, against a real database with `audit.Schema` applied:
 
 ```go
-trail, _ := audit.New(
+trail, err := audit.New(
 	audit.WithClock(func() time.Time { return fixed }),
 	audit.WithPersonal("test", bytes.Repeat([]byte{1}, 32), personalFields...),
 )
+if err != nil {
+	t.Fatal(err)
+}
 // run the handler or service under test, then:
 lines, _, err := trail.BySubject(ctx, pool, Account.Of("7"), audit.Page{})
+if err != nil {
+	t.Fatal(err)
+}
 // want one line, Action AccountClose, After[string(FieldState)] "closed",
 // and After[string(FieldEmail)] equal to the hash, not the address:
 want, err := trail.Hash("sara@toyshop.example")
+if err != nil {
+	t.Fatal(err)
+}
 ```
 
 - Test the rollback too: a change whose transaction fails leaves no line.
