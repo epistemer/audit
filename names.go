@@ -34,25 +34,27 @@ type SubjectType struct {
 }
 
 var (
-	actions      = registry{what: "action"}
-	actorKinds   = registry{what: "actor kind"}
-	subjectTypes = registry{what: "subject type"}
+	actions      = registry[struct{}]{what: "action"}
+	actorKinds   = registry[struct{}]{what: "actor kind"}
+	subjectTypes = registry[struct{}]{what: "subject type"}
 )
 
 // DeclareAction declares an action and returns it. A name is 1 to 64 bytes
 // of lower-case letters, digits and the separators . _ -, starting with a
 // letter. DeclareAction panics on a name that isn't, or on a name already
 // declared: both are mistakes in the app's code, found when it starts.
-func DeclareAction(name string) Action { return Action{name: actions.declare(name)} }
+func DeclareAction(name string) Action { return Action{name: actions.declare(name, struct{}{})} }
 
 // DeclareActorKind declares a kind of actor. Its names and panics are
 // DeclareAction's.
-func DeclareActorKind(name string) ActorKind { return ActorKind{name: actorKinds.declare(name)} }
+func DeclareActorKind(name string) ActorKind {
+	return ActorKind{name: actorKinds.declare(name, struct{}{})}
+}
 
 // DeclareSubjectType declares a type of record. Its names and panics are
 // DeclareAction's.
 func DeclareSubjectType(name string) SubjectType {
-	return SubjectType{name: subjectTypes.declare(name)}
+	return SubjectType{name: subjectTypes.declare(name, struct{}{})}
 }
 
 // Actions returns every declared action, sorted by name: for a staff page's
@@ -133,43 +135,51 @@ func (k ActorKind) IsZero() bool { return k.name == "" }
 // IsZero reports whether t names no type.
 func (t SubjectType) IsZero() bool { return t.name == "" }
 
-// MarshalText gives the name, so a Line encodes to JSON as the trail holds
-// it. There is no UnmarshalText: a name from outside the app's code becomes
-// a value only through Lookup, which checks that it is declared.
+// MarshalText gives the name, so an Actor, a Subject or an Action encodes to
+// JSON as the trail holds it. There is no UnmarshalText: a name from outside
+// the app's code becomes a value only through Lookup, which checks that it is
+// declared.
 func (a Action) MarshalText() ([]byte, error)      { return []byte(a.name), nil }
 func (k ActorKind) MarshalText() ([]byte, error)   { return []byte(k.name), nil }
 func (t SubjectType) MarshalText() ([]byte, error) { return []byte(t.name), nil }
 
-// registry is the set of names declared for one of the three types.
-type registry struct {
+// registry is the set of names declared for one of the three types or for
+// the fields, each with what its declaration says of it.
+type registry[D any] struct {
 	what string
 	mu   sync.RWMutex
-	m    map[string]bool
+	m    map[string]D
 }
 
-func (r *registry) declare(name string) string {
+func (r *registry[D]) declare(name string, d D) string {
 	if err := validName(name); err != nil {
 		panic(fmt.Sprintf("audit: Declare %s %q: %v", r.what, name, err))
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.m[name] {
+	if _, ok := r.m[name]; ok {
 		panic(fmt.Sprintf("audit: %s %q is declared twice", r.what, name))
 	}
 	if r.m == nil {
-		r.m = map[string]bool{}
+		r.m = map[string]D{}
 	}
-	r.m[name] = true
+	r.m[name] = d
 	return name
 }
 
-func (r *registry) has(name string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.m[name]
+func (r *registry[D]) has(name string) bool {
+	_, ok := r.get(name)
+	return ok
 }
 
-func (r *registry) all() []string {
+func (r *registry[D]) get(name string) (D, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	d, ok := r.m[name]
+	return d, ok
+}
+
+func (r *registry[D]) all() []string {
 	r.mu.RLock()
 	names := make([]string, 0, len(r.m))
 	for n := range r.m {

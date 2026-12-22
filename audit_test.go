@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +74,23 @@ func count(t *testing.T, pool *pgxpool.Pool) int {
 	return n
 }
 
-// The toy shop's declared kinds of actor, types of record and actions.
+// newTrail is a Trail with a fixed key: the tests declare personal fields, so
+// New refuses to make one without.
+func newTrail(t *testing.T, opts ...audit.Option) *audit.Trail {
+	t.Helper()
+	trail, err := audit.New(append(opts, audit.WithPersonal("k1", bytes.Repeat([]byte{1}, 32)))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return trail
+}
+
+// text and parseText make a field that holds its text as it is.
+func text(s string) string { return s }
+
+func parseText(s string) (string, error) { return s, nil }
+
+// The toy shop's declared kinds of actor, types of record, actions and fields.
 var (
 	kJob           = audit.DeclareActorKind("job")
 	kStaff         = Staff // declared in example_test.go
@@ -96,6 +113,9 @@ var (
 	aSettingChange = audit.DeclareAction("setting.change")
 	aSettingRead   = audit.DeclareAction("setting.read")
 	aStockCount    = audit.DeclareAction("stock.count")
+	Balance        = audit.DeclareField("balance", text, parseText)
+	City           = audit.DeclareField("city", text, parseText)
+	Phone          = audit.DeclarePersonal("phone")
 	accountSteps   = func() (steps []audit.Action) {
 		for i := range 5 {
 			steps = append(steps, audit.DeclareAction(fmt.Sprintf("account.step%d", i)))
@@ -108,18 +128,15 @@ var closeAccount = audit.Record{
 	Actor:   kStaff.Of("42"),
 	Action:  aAccountClose,
 	Subject: tAccount.Of("7"),
-	Before:  map[string]string{"state": "open", "balance": "10.50"},
-	After:   map[string]string{"state": "closed", "balance": "0.00"},
+	Before:  []audit.Detail{State.Is(Open), Balance.Is("10.50")},
+	After:   []audit.Detail{State.Is(Closed), Balance.Is("0.00")},
 	Reason:  "asked by the holder",
 }
 
 func TestCommitsWithTheChange(t *testing.T) {
 	pool := database(t)
 	ctx := context.Background()
-	trail, err := audit.New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	trail := newTrail(t)
 	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, closeAccount) }); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +145,7 @@ func TestCommitsWithTheChange(t *testing.T) {
 	}
 
 	rolledBack := errors.New("the change failed")
-	err = inTx(t, pool, func(tx pgx.Tx) error {
+	err := inTx(t, pool, func(tx pgx.Tx) error {
 		if err := trail.Record(ctx, tx, closeAccount); err != nil {
 			return err
 		}
@@ -148,7 +165,8 @@ func TestCommitsWithTheChange(t *testing.T) {
 	got := lines[0]
 	if got.Actor != closeAccount.Actor || got.Action != closeAccount.Action ||
 		got.Subject != closeAccount.Subject || got.Reason != closeAccount.Reason ||
-		got.Before["balance"] != "10.50" || got.After["state"] != "closed" || got.At.IsZero() {
+		!slices.Equal(got.Before, []audit.Detail{Balance.Is("10.50"), State.Is(Open)}) ||
+		!slices.Equal(got.After, []audit.Detail{Balance.Is("0.00"), State.Is(Closed)}) || got.At.IsZero() {
 		t.Fatalf("line = %+v", got)
 	}
 }
@@ -156,7 +174,7 @@ func TestCommitsWithTheChange(t *testing.T) {
 func TestAppendOnly(t *testing.T) {
 	pool := database(t)
 	ctx := context.Background()
-	trail, _ := audit.New()
+	trail := newTrail(t)
 	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, closeAccount) }); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +199,7 @@ func TestPersonalFieldsAreHashed(t *testing.T) {
 	ctx := context.Background()
 	key := make([]byte, 32)
 	rand.Read(key)
-	trail, err := audit.New(audit.WithPersonal("k1", key, "phone", "email"))
+	trail, err := audit.New(audit.WithPersonal("k1", key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,8 +207,8 @@ func TestPersonalFieldsAreHashed(t *testing.T) {
 		Actor:   kUser.Of("u1"),
 		Action:  aProfileChange,
 		Subject: tUser.Of("u1"),
-		Before:  map[string]string{"phone": "+15550100", "city": "Springfield"},
-		After:   map[string]string{"phone": "+15550199", "city": "Springfield"},
+		Before:  []audit.Detail{Phone.Is("+15550100"), City.Is("Springfield")},
+		After:   []audit.Detail{Phone.Is("+15550199"), City.Is("Springfield")},
 	}
 	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, r) }); err != nil {
 		t.Fatal(err)
@@ -210,15 +228,16 @@ func TestPersonalFieldsAreHashed(t *testing.T) {
 		t.Fatal(len(lines), err)
 	}
 	want, _ := trail.Hash("+15550100")
-	if lines[0].Before["phone"] != want || !strings.HasPrefix(want, "k1:") {
-		t.Fatalf("before phone = %q, Hash = %q", lines[0].Before["phone"], want)
+	phone := lines[0].Before[1]
+	if phone.Name() != "phone" || phone.Text() != want || phone.Value() != any(want) || !strings.HasPrefix(want, "k1:") {
+		t.Fatalf("before %s = %q, Hash = %q", phone.Name(), phone.Text(), want)
 	}
 	if other, _ := trail.Hash("+15550199"); other == want {
 		t.Fatal("two values hash alike")
 	}
 	// Another key gives another hash: the hash depends on the key.
 	key2 := bytes.Repeat([]byte{1}, 32)
-	trail2, _ := audit.New(audit.WithPersonal("k2", key2, "phone"))
+	trail2, _ := audit.New(audit.WithPersonal("k2", key2))
 	if h, _ := trail2.Hash("+15550100"); h == want || strings.TrimPrefix(h, "k2:") == strings.TrimPrefix(want, "k1:") {
 		t.Fatal("the hash does not depend on the key")
 	}
@@ -227,7 +246,7 @@ func TestPersonalFieldsAreHashed(t *testing.T) {
 func TestPages(t *testing.T) {
 	pool := database(t)
 	ctx := context.Background()
-	trail, _ := audit.New()
+	trail := newTrail(t)
 	staff := kStaff.Of("1")
 	other := kStaff.Of("2")
 	acct := tAccount.Of("9")
@@ -282,10 +301,7 @@ func TestClockAndEmptyValues(t *testing.T) {
 	pool := database(t)
 	ctx := context.Background()
 	at := time.Date(2026, 3, 1, 9, 30, 0, 0, time.UTC)
-	trail, err := audit.New(audit.WithClock(func() time.Time { return at }))
-	if err != nil {
-		t.Fatal(err)
-	}
+	trail := newTrail(t, audit.WithClock(func() time.Time { return at }))
 	opened := audit.Record{Actor: kSystem.Of(""), Action: aSettingRead, Subject: tSettings.Of("")}
 	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, opened) }); err != nil {
 		t.Fatal(err)
@@ -302,37 +318,38 @@ func TestClockAndEmptyValues(t *testing.T) {
 
 func TestRefusals(t *testing.T) {
 	ctx := context.Background()
-	trail, _ := audit.New()
+	trail := newTrail(t)
 	for _, r := range []audit.Record{
 		{Action: aAB, Subject: tA.Of("")},
 		{Actor: kStaff.Of(""), Subject: tA.Of("")},
 		{Actor: kStaff.Of(""), Action: aAB},
 		{Actor: kStaff.Of(""), Action: aAB, Subject: tA.Of(""), Reason: "x\x00y"},
-		{Actor: kStaff.Of(""), Action: aAB, Subject: tA.Of(""), After: map[string]string{"name": "\xff"}},
-		{Actor: kStaff.Of(""), Action: aAB, Subject: tA.Of(""), Before: map[string]string{"na\x00me": "x"}},
+		{Actor: kStaff.Of(""), Action: aAB, Subject: tA.Of(""), After: []audit.Detail{City.Is("\xff")}},
+		{Actor: kStaff.Of(""), Action: aAB, Subject: tA.Of(""), Before: []audit.Detail{City.Is("x\x00")}},
 	} {
 		// The record is refused before the transaction is used.
 		if err := trail.Record(ctx, nil, r); err == nil {
 			t.Errorf("%+v: no error", r)
 		}
 	}
-	if _, err := trail.Hash("x"); !errors.Is(err, audit.ErrNoKey) {
-		t.Errorf("Hash without a key: %v", err)
-	}
 	key := make([]byte, 32)
 	for name, o := range map[string]audit.Option{
-		"empty key id":    audit.WithPersonal("", key, "phone"),
-		"colon in key id": audit.WithPersonal("k:1", key, "phone"),
-		"short key":       audit.WithPersonal("k1", key[:31], "phone"),
-		"no field":        audit.WithPersonal("k1", key),
+		"empty key id":    audit.WithPersonal("", key),
+		"colon in key id": audit.WithPersonal("k:1", key),
+		"short key":       audit.WithPersonal("k1", key[:31]),
 		"no clock":        audit.WithClock(nil),
 	} {
-		if _, err := audit.New(o); err == nil {
-			t.Errorf("%s: New accepted it", name)
+		// With a good key beside the bad option where it can be, so the
+		// refusal is the option's own and not that of a missing key.
+		opts := []audit.Option{o}
+		if name == "no clock" {
+			opts = append(opts, audit.WithPersonal("k1", key))
+		}
+		if _, err := audit.New(opts...); err == nil || strings.Contains(err.Error(), "needs WithPersonal") {
+			t.Errorf("%s: New = %v", name, err)
 		}
 	}
-	// A second WithPersonal would leave the first one's fields in the clear.
-	if _, err := audit.New(audit.WithPersonal("k1", key, "phone"), audit.WithPersonal("k1", key, "email")); err == nil {
+	if _, err := audit.New(audit.WithPersonal("k1", key), audit.WithPersonal("k2", key)); err == nil {
 		t.Error("New accepted WithPersonal twice")
 	}
 }
@@ -340,7 +357,7 @@ func TestRefusals(t *testing.T) {
 func TestPageLimitIsClamped(t *testing.T) {
 	pool := database(t)
 	ctx := context.Background()
-	trail, _ := audit.New()
+	trail := newTrail(t)
 	acct := tAccount.Of("1")
 	err := inTx(t, pool, func(tx pgx.Tx) error {
 		for range 502 {
@@ -366,7 +383,7 @@ func TestList(t *testing.T) {
 	ctx := context.Background()
 	day := time.Date(2026, 5, 4, 0, 0, 0, 0, time.UTC)
 	var at time.Time
-	trail, _ := audit.New(audit.WithClock(func() time.Time { return at }))
+	trail := newTrail(t, audit.WithClock(func() time.Time { return at }))
 	alice := kStaff.Of("1")
 	bob := kStaff.Of("2")
 	shop := kUser.Of("1")
@@ -464,7 +481,7 @@ func TestList(t *testing.T) {
 
 func TestListRefusals(t *testing.T) {
 	ctx := context.Background()
-	trail, _ := audit.New()
+	trail := newTrail(t)
 	day := time.Date(2026, 5, 4, 0, 0, 0, 0, time.UTC)
 	for name, f := range map[string]audit.Filter{
 		"actor id without kind":     {Actor: audit.Actor{ID: "1"}},
@@ -486,7 +503,7 @@ func TestListRefusals(t *testing.T) {
 func TestLinesWithUndeclaredNames(t *testing.T) {
 	pool := database(t)
 	ctx := context.Background()
-	trail, _ := audit.New()
+	trail := newTrail(t)
 	if _, err := pool.Exec(ctx, `insert into audit_trail (at, actor_kind, actor_id, action, subject_type, subject_id, reason)
 		values (now(), 'Legacy Staff', '1', 'order.retired', 'Old Order', '7', '')`); err != nil {
 		t.Fatal(err)

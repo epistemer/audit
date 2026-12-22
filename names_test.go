@@ -19,10 +19,12 @@ var (
 	courier = audit.DeclareActorKind("test.courier")
 	parcel  = audit.DeclareSubjectType("test.parcel")
 
-	// A name is separate for each of the three: the same word can be all.
+	// A name is separate for each of the four: the same word can be all.
 	bothAction = audit.DeclareAction("test.both")
 	bothKind   = audit.DeclareActorKind("test.both")
 	bothType   = audit.DeclareSubjectType("test.both")
+
+	bothField = audit.DeclareField("test.both", text, parseText)
 
 	longest = audit.DeclareAction("t" + strings.Repeat("9", 61) + "_-")
 )
@@ -120,6 +122,15 @@ func TestDeclarePanics(t *testing.T) {
 		"not UTF-8":       func() { audit.DeclareActorKind("st\xffaff") },
 		"too long":        func() { audit.DeclareSubjectType(strings.Repeat("a", 65)) },
 		"separator first": func() { audit.DeclareAction(".order") },
+
+		"field twice":               func() { audit.DeclareField("price", text, parseText) },
+		"personal twice":            func() { audit.DeclarePersonal("phone") },
+		"a field, then personal":    func() { audit.DeclarePersonal("price") },
+		"personal, then a field":    func() { audit.DeclareField("phone", text, parseText) },
+		"empty field":               func() { audit.DeclareField("", text, parseText) },
+		"upper case field":          func() { audit.DeclareField("Price", text, parseText) },
+		"too long a personal field": func() { audit.DeclarePersonal(strings.Repeat("a", 65)) },
+		"space in a personal field": func() { audit.DeclarePersonal("home phone") },
 	} {
 		func() {
 			defer func() {
@@ -136,7 +147,7 @@ func TestDeclarePanics(t *testing.T) {
 // everything but List, where it is a field left unset.
 func TestZeroValuesAreRefused(t *testing.T) {
 	ctx := context.Background()
-	trail, _ := audit.New()
+	trail := newTrail(t)
 	if !(audit.Action{}).IsZero() || !(audit.ActorKind{}).IsZero() || !(audit.SubjectType{}).IsZero() {
 		t.Fatal("zero values aren't zero")
 	}
@@ -162,7 +173,7 @@ func TestZeroValuesAreRefused(t *testing.T) {
 // one is no filter.
 func TestUnknownNamesDontWidenList(t *testing.T) {
 	ctx := context.Background()
-	trail, _ := audit.New()
+	trail := newTrail(t)
 	action, _ := audit.LookupAction("test.refnud")
 	kind, _ := audit.LookupActorKind("test.couriers")
 	typ, _ := audit.LookupSubjectType("test.parcels")
