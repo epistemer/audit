@@ -41,6 +41,20 @@
   The tests declare the toy shop's names once; tested against PostgreSQL
   16. Written by Claude: a cross-model review is owed before it merges.
 
+## 2026-12-16: project skills for Claude and Gemini (docs and CI only)
+
+- **Asked by you:** "Add skills to the repos" (2026-12-16): the neozp skills
+  lived only in `~/.claude/skills` on one computer, so cloud sessions and agy
+  never loaded them.
+- **Landed:** `.claude/skills/audit/SKILL.md`, written for v0.2.0 (with
+  `Filter` and `List`), plus neozp's design rules (`.claude/skills/neozp/`,
+  vendored from epistemer/neozp); identical copies in `.agents/skills/` for
+  agy; `AGENTS.md` with a Skills section, which `CLAUDE.md` and
+  `GEMINI.md` import; a `Skills` CI job running neozp's `tools/agents/check`
+  (copies identical, the skill changed with the API, release tags listed).
+- **Next:** update the skill in the same pull request as any public API
+  change.
+
 ## 2026-12-22: the review of declared names (amendment 3)
 
 - Reviewed by Gemini Neon (High), the cross-model review amendment 2 waited
@@ -51,6 +65,8 @@
   added (old rows read back, JSON, the length limit, sorting, `-race`).
 - The fixes are Claude's, so they need a Gemini look before the merge; then
   the `v0.3.0` tag. Tested against PostgreSQL 16.
+- The skill is updated for `v0.3.0` after its pull request (#4) merged:
+  declared values in place of the app's own named strings.
 
 ### Postmortem
 
