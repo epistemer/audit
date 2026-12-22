@@ -172,7 +172,8 @@ func (a approvalAudit) Record(ctx context.Context, tx pgx.Tx, e approval.Event) 
 		Actor:   audit.Actor{Kind: string(actorKindOf(e.By.Kind)), ID: e.By.ID},
 		Action:  string(e.Kind), // approval.Proposed, Approved, Rejected, Withdrawn
 		Subject: audit.Subject{Type: string(subjectTypeOf(e.Proposal.Subject.Type)), ID: e.Proposal.Subject.ID},
-		Reason:  e.Reason,
+		// No Reason: a rejection's reason is free text a person typed; it stays in
+		// approval's own table, which the app can redact, not in the trail.
 	})
 }
 // approval.New(approval.WithRecorder(approvalAudit{trail}))
