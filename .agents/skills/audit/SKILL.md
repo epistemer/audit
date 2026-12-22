@@ -123,6 +123,8 @@ func account(id string) audit.Subject { return audit.Subject{Type: string(Subjec
 ## Recording
 
 ```go
+const reasonClosedByHolder = "asked by the holder" // declared once, like the actions
+
 err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 	if err := q.WithTx(tx).CloseAccount(ctx, id); err != nil {
 		return err
@@ -130,7 +132,7 @@ err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 	return trail.Record(ctx, tx, auditRecord(AccountClose, staff(userID), account(id),
 		map[Field]string{FieldState: "open"},
 		map[Field]string{FieldState: "closed"},
-		reason)) // the reason as the person gave it
+		reasonClosedByHolder)) // a declared reason, never free text someone typed
 })
 ```
 
@@ -140,7 +142,14 @@ err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
   for an act that changes no field (staff opened a record). Put only the
   fields that changed, as text, so a decimal stays exact (`amount.String()`).
 - `Action`, the ids and `Reason` are stored as given: **no personal data in
-  them** (no email as a subject id, no name in a reason).
+  them** (no email as a subject id, no name in a reason). Don't pass text a
+  person typed into `Reason`: the line is append-only, so whatever it holds
+  stays forever. Use a declared reason, or keep the typed note in the app's
+  own table, where it can be removed.
+- **No secrets anywhere in a line**: no password or its hash, token, API
+  key or code in `Before`, `After` or `Reason` (`WithPersonal` only hashes,
+  and a keyed hash of a secret is still a lasting fingerprint of it). For a
+  credential change, record the action with nil maps, or a key's id.
 - `Record` refuses, before it touches `tx`, a record with no actor kind, no
   action or no subject type, and any string that isn't valid UTF-8 or holds a
   NUL byte. Its errors are plain Go errors, private: return them (the
@@ -158,9 +167,11 @@ type approvalAudit struct{ trail *audit.Trail }
 
 func (a approvalAudit) Record(ctx context.Context, tx pgx.Tx, e approval.Event) error {
 	return a.trail.Record(ctx, tx, audit.Record{
-		Actor:   audit.Actor{Kind: e.By.Kind, ID: e.By.ID},
+		// actorKindOf and subjectTypeOf map approval's strings to the app's
+		// declared ActorKind and SubjectType, so BySubject and ByActor find these lines
+		Actor:   audit.Actor{Kind: string(actorKindOf(e.By.Kind)), ID: e.By.ID},
 		Action:  string(e.Kind), // approval.Proposed, Approved, Rejected, Withdrawn
-		Subject: audit.Subject{Type: e.Proposal.Subject.Type, ID: e.Proposal.Subject.ID},
+		Subject: audit.Subject{Type: string(subjectTypeOf(e.Proposal.Subject.Type)), ID: e.Proposal.Subject.ID},
 		Reason:  e.Reason,
 	})
 }
@@ -193,7 +204,9 @@ if next != nil {
 }
 ```
 
-- `Actor` and `Subject` match by kind or type alone when `ID` is empty; an
+- In `List`'s `Filter`, `Actor` and `Subject` match by kind or type alone
+  when `ID` is empty (every id of that kind), so to read only the lines
+  with no id, such as the system's, use `ByActor` or `BySubject`; an
   `ID` without its kind or type is refused, and so is `Until` before `From`.
 - `From` and `Until` bound `At`, but pages stay keyed by `ID`.
 - `Schema` adds no index for action or time: an app with a large trail adds
@@ -232,12 +245,15 @@ trail, _ := audit.New(
 // run the handler or service under test, then:
 lines, _, err := trail.BySubject(ctx, pool, account("7"), audit.Page{})
 // want one line, Action string(AccountClose), After[string(FieldState)] "closed",
-// and After[string(FieldEmail)] equal to trail.Hash("sara@toyshop.example"), not the address
+// and After[string(FieldEmail)] equal to the hash, not the address:
+want, err := trail.Hash("sara@toyshop.example")
 ```
 
 - Test the rollback too: a change whose transaction fails leaves no line.
-- An `UPDATE` or `DELETE` on `audit_trail` fails with a `*pgconn.PgError`
-  whose `Code` is `"AU001"`.
+- An `UPDATE` or `DELETE` on `audit_trail` that matches a row fails with a
+  `*pgconn.PgError` whose `Code` is `"AU001"` (the trigger runs per row, so
+  one that matches none succeeds: insert a line first). `TRUNCATE` always
+  fails.
 
 ## Pitfalls
 
@@ -247,7 +263,7 @@ lines, _, err := trail.BySubject(ctx, pool, account("7"), audit.Page{})
 - Recording outside the change's transaction (after `Commit`, or on the
   pool): a crash between the two leaves a change with no line.
 - Personal data in `Action`, an id or `Reason`: only `Before`/`After` fields
-  named in `WithPersonal` are hashed.
+  named in `WithPersonal` are hashed. Secrets go in no field at all.
 - Two `WithPersonal` options: `New` refuses it; name every field in one.
 - Relying on the triggers alone: revoke `UPDATE`, `DELETE` and `TRUNCATE`
   from the app's role.
@@ -265,7 +281,10 @@ brief.
 
 This file lives in audit's repository at `.claude/skills/audit/SKILL.md`
 (https://github.com/epistemer/audit), with an identical copy for agy at
-`.agents/skills/audit/SKILL.md`. When the public API changes, update this file
-in the same pull request, bump the "Written for" line, and copy it over the
-`.agents` copy; CI fails when the copies differ. Apps vendor
+`.agents/skills/audit/SKILL.md`. When the exported API changes, update this file
+in the same pull request and copy it over the `.agents` copy. When you
+prepare a release, bump the "Written for" line and add the new tag to the
+line "Release tags this skill is written for:". CI (neozp's
+`tools/agents/check`) fails when the copies differ, when the API changed but
+this file didn't, and when a release or a pushed tag isn't on that line. Apps vendor
 it with neozp's `tools/skills/sync`.
