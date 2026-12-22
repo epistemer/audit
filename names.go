@@ -14,15 +14,24 @@ import (
 //	var OrderShip = audit.DeclareAction("order.ship")
 //
 // The zero Action is no action: Record refuses it and Filter ignores it.
-type Action struct{ name string }
+type Action struct {
+	name    string
+	unknown bool // LookupAction's for a name not declared: List refuses it
+}
 
 // ActorKind is a kind of actor, such as "staff", "customer" or "system".
 // Declare each once with DeclareActorKind; Of gives one actor of the kind.
-type ActorKind struct{ name string }
+type ActorKind struct {
+	name    string
+	unknown bool // as Action's
+}
 
 // SubjectType is a type of record, such as "order". Declare each once with
 // DeclareSubjectType; Of gives one record of the type.
-type SubjectType struct{ name string }
+type SubjectType struct {
+	name    string
+	unknown bool // as Action's
+}
 
 var (
 	actions      = registry{what: "action"}
@@ -34,56 +43,61 @@ var (
 // of lower-case letters, digits and the separators . _ -, starting with a
 // letter. DeclareAction panics on a name that isn't, or on a name already
 // declared: both are mistakes in the app's code, found when it starts.
-func DeclareAction(name string) Action { return Action{actions.declare(name)} }
+func DeclareAction(name string) Action { return Action{name: actions.declare(name)} }
 
 // DeclareActorKind declares a kind of actor. Its names and panics are
 // DeclareAction's.
-func DeclareActorKind(name string) ActorKind { return ActorKind{actorKinds.declare(name)} }
+func DeclareActorKind(name string) ActorKind { return ActorKind{name: actorKinds.declare(name)} }
 
 // DeclareSubjectType declares a type of record. Its names and panics are
 // DeclareAction's.
 func DeclareSubjectType(name string) SubjectType {
-	return SubjectType{subjectTypes.declare(name)}
+	return SubjectType{name: subjectTypes.declare(name)}
 }
 
 // Actions returns every declared action, sorted by name: for a staff page's
 // filter, say.
-func Actions() []Action { return wrap(actions.all(), func(n string) Action { return Action{n} }) }
+func Actions() []Action { return wrap(actions.all(), func(n string) Action { return Action{name: n} }) }
 
 // ActorKinds returns every declared kind of actor, sorted by name.
 func ActorKinds() []ActorKind {
-	return wrap(actorKinds.all(), func(n string) ActorKind { return ActorKind{n} })
+	return wrap(actorKinds.all(), func(n string) ActorKind { return ActorKind{name: n} })
 }
 
 // SubjectTypes returns every declared type of record, sorted by name.
 func SubjectTypes() []SubjectType {
-	return wrap(subjectTypes.all(), func(n string) SubjectType { return SubjectType{n} })
+	return wrap(subjectTypes.all(), func(n string) SubjectType { return SubjectType{name: n} })
 }
 
 // LookupAction returns the declared action with that name: for a filter
 // that comes from a query string, say. It reports false for a name not
-// declared in this process, with the zero Action.
+// declared in this process, with an Action that is zero (IsZero) but that
+// List refuses, so a misspelled filter is an error and never the whole
+// trail. An empty name, a filter left blank, gives the zero Action, which
+// List ignores.
 func LookupAction(name string) (Action, bool) {
 	if !actions.has(name) {
-		return Action{}, false
+		return Action{unknown: name != ""}, false
 	}
-	return Action{name}, true
+	return Action{name: name}, true
 }
 
-// LookupActorKind returns the declared kind of actor with that name.
+// LookupActorKind returns the declared kind of actor with that name, or,
+// as LookupAction does, one that List refuses.
 func LookupActorKind(name string) (ActorKind, bool) {
 	if !actorKinds.has(name) {
-		return ActorKind{}, false
+		return ActorKind{unknown: name != ""}, false
 	}
-	return ActorKind{name}, true
+	return ActorKind{name: name}, true
 }
 
-// LookupSubjectType returns the declared type of record with that name.
+// LookupSubjectType returns the declared type of record with that name, or,
+// as LookupAction does, one that List refuses.
 func LookupSubjectType(name string) (SubjectType, bool) {
 	if !subjectTypes.has(name) {
-		return SubjectType{}, false
+		return SubjectType{unknown: name != ""}, false
 	}
-	return SubjectType{name}, true
+	return SubjectType{name: name}, true
 }
 
 // Of is the actor of this kind with that id. An actor with no id of its
@@ -109,13 +123,14 @@ func (a Action) String() string      { return a.name }
 func (k ActorKind) String() string   { return k.name }
 func (t SubjectType) String() string { return t.name }
 
-// IsZero reports whether a is the zero Action.
+// IsZero reports whether a names no action: the zero Action, or Lookup's
+// for a name not declared.
 func (a Action) IsZero() bool { return a.name == "" }
 
-// IsZero reports whether k is the zero ActorKind.
+// IsZero reports whether k names no kind.
 func (k ActorKind) IsZero() bool { return k.name == "" }
 
-// IsZero reports whether t is the zero SubjectType.
+// IsZero reports whether t names no type.
 func (t SubjectType) IsZero() bool { return t.name == "" }
 
 // MarshalText gives the name, so a Line encodes to JSON as the trail holds
@@ -128,7 +143,7 @@ func (t SubjectType) MarshalText() ([]byte, error) { return []byte(t.name), nil 
 // registry is the set of names declared for one of the three types.
 type registry struct {
 	what string
-	mu   sync.Mutex
+	mu   sync.RWMutex
 	m    map[string]bool
 }
 
@@ -149,18 +164,18 @@ func (r *registry) declare(name string) string {
 }
 
 func (r *registry) has(name string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.m[name]
 }
 
 func (r *registry) all() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
 	names := make([]string, 0, len(r.m))
 	for n := range r.m {
 		names = append(names, n)
 	}
+	r.mu.RUnlock()
 	slices.Sort(names)
 	return names
 }

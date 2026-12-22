@@ -173,9 +173,11 @@ func (t *Trail) Hash(value string) (string, error) {
 }
 
 // Record adds r to the trail in tx, the transaction that makes the change r
-// describes. It refuses a record with no actor kind, action or subject type,
-// and one with a string that isn't valid UTF-8 or holds a NUL byte, which
-// PostgreSQL can't store; it refuses before it touches tx.
+// describes. It refuses a record whose actor kind, action or subject type is
+// missing or isn't declared in this process (one copied from a Line that an
+// older release wrote, say), and one with a string that isn't valid UTF-8 or
+// holds a NUL byte, which PostgreSQL can't store; it refuses before it
+// touches tx.
 func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 	switch {
 	case r.Actor.Kind.IsZero():
@@ -184,6 +186,12 @@ func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 		return errors.New("audit: a record needs an action")
 	case r.Subject.Type.IsZero():
 		return errors.New("audit: a record needs a subject type")
+	case !actorKinds.has(r.Actor.Kind.name):
+		return fmt.Errorf("audit: actor kind %q isn't declared", r.Actor.Kind.name)
+	case !actions.has(r.Action.name):
+		return fmt.Errorf("audit: action %q isn't declared", r.Action.name)
+	case !subjectTypes.has(r.Subject.Type.name):
+		return fmt.Errorf("audit: subject type %q isn't declared", r.Subject.Type.name)
 	}
 	if err := r.storable(); err != nil {
 		return fmt.Errorf("audit: record %s: %w", r.Action, err)
@@ -283,14 +291,20 @@ type Page struct {
 }
 
 // BySubject returns a page of the lines about s, newest first, and the page
-// after it, or nil when there is none.
+// after it, or nil when there is none. It refuses a subject with no type.
 func (t *Trail) BySubject(ctx context.Context, q Querier, s Subject, p Page) ([]Line, *Page, error) {
+	if s.Type.IsZero() {
+		return nil, nil, errors.New("audit: BySubject needs a subject type")
+	}
 	return t.page(ctx, q, []string{"subject_type = $%d", "subject_id = $%d"}, []any{s.Type.name, s.ID}, p)
 }
 
 // ByActor returns a page of the lines written for a, newest first, and the
-// page after it, or nil when there is none.
+// page after it, or nil when there is none. It refuses an actor with no kind.
 func (t *Trail) ByActor(ctx context.Context, q Querier, a Actor, p Page) ([]Line, *Page, error) {
+	if a.Kind.IsZero() {
+		return nil, nil, errors.New("audit: ByActor needs an actor kind")
+	}
 	return t.page(ctx, q, []string{"actor_kind = $%d", "actor_id = $%d"}, []any{a.Kind.name, a.ID}, p)
 }
 
@@ -302,6 +316,10 @@ func (t *Trail) ByActor(ctx context.Context, q Querier, a Actor, p Page) ([]Line
 // ID is set. To read only the lines of an actor or subject with no id, such
 // as the system, use ByActor or BySubject. An ID without its Kind or Type is
 // refused.
+//
+// A Kind, Type or Action that Lookup gave for a name not declared is refused:
+// it isn't a field left unset. One read from a Line filters as any other,
+// whether or not this process declares it.
 //
 // Action matches one action exactly. From and Until bound each line's At:
 // From is included and Until is not, so a day is [midnight, next midnight).
@@ -333,6 +351,12 @@ func (t *Trail) List(ctx context.Context, q Querier, f Filter, p Page) ([]Line, 
 		args = append(args, arg)
 	}
 	switch {
+	case f.Actor.Kind.unknown:
+		return nil, nil, errors.New("audit: a filter's actor kind isn't declared")
+	case f.Subject.Type.unknown:
+		return nil, nil, errors.New("audit: a filter's subject type isn't declared")
+	case f.Action.unknown:
+		return nil, nil, errors.New("audit: a filter's action isn't declared")
 	case f.Actor.ID != "" && f.Actor.Kind.IsZero():
 		return nil, nil, errors.New("audit: a filter's actor id needs its kind")
 	case f.Subject.ID != "" && f.Subject.Type.IsZero():

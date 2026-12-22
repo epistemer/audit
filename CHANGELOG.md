@@ -5,7 +5,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-16
+## [0.3.0] - Unreleased
 
 ### Changed (breaking)
 - `Record.Action` and `Filter.Action` are now `Action`, `Actor.Kind` is
@@ -16,10 +16,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
   `Action: "order.cancel"` with `Action: OrderCancel`, where `Staff` and
   `OrderCancel` are package-level declarations. The stored text and
   `Schema` are unchanged.
+- `Record` refuses an actor kind, action or subject type that this process
+  doesn't declare, so a name an older release wrote, read back in a `Line`,
+  can't be written into a new line. `ByActor` refuses an actor with no kind
+  and `BySubject` a subject with no type (interface amendment 3).
 
 ### Added
 - `Actions`, `ActorKinds`, `SubjectTypes` and `LookupAction`,
-  `LookupActorKind`, `LookupSubjectType`: the declared names at runtime.
+  `LookupActorKind`, `LookupSubjectType`: the declared names at runtime. What
+  `Lookup` gives for a name that isn't declared is refused by `List`, so an
+  unchecked `false` is an error and never the whole trail.
 
 ## [0.2.0] - 2026-12-16
 

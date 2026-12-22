@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -476,5 +477,68 @@ func TestListRefusals(t *testing.T) {
 		if _, _, err := trail.List(ctx, nil, f, audit.Page{}); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+// A line an older release wrote reads back with its names as stored,
+// declared here or not, and filters by them; it declares nothing, and
+// Record refuses to write such a name again, before it touches tx.
+func TestLinesWithUndeclaredNames(t *testing.T) {
+	pool := database(t)
+	ctx := context.Background()
+	trail, _ := audit.New()
+	if _, err := pool.Exec(ctx, `insert into audit_trail (at, actor_kind, actor_id, action, subject_type, subject_id, reason)
+		values (now(), 'Legacy Staff', '1', 'order.retired', 'Old Order', '7', '')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, closeAccount) }); err != nil {
+		t.Fatal(err)
+	}
+	lines, _, err := trail.List(ctx, pool, audit.Filter{}, audit.Page{})
+	if err != nil || len(lines) != 2 {
+		t.Fatalf("List = %d lines, %v", len(lines), err)
+	}
+	old := lines[1]
+	if old.Actor.Kind.Name() != "Legacy Staff" || old.Action.String() != "order.retired" ||
+		old.Subject.Type.Name() != "Old Order" || old.Actor.Kind.IsZero() || old.Action.IsZero() || old.Subject.Type.IsZero() {
+		t.Fatalf("line = %+v", old)
+	}
+	b, err := json.Marshal(old)
+	if err != nil || !strings.Contains(string(b), `"Kind":"Legacy Staff"`) ||
+		!strings.Contains(string(b), `"Action":"order.retired"`) || !strings.Contains(string(b), `"Type":"Old Order"`) {
+		t.Fatalf("JSON = %s, %v", b, err)
+	}
+	one := func(name string, got []audit.Line, err error) {
+		t.Helper()
+		if err != nil || len(got) != 1 || got[0].ID != old.ID {
+			t.Errorf("%s = %+v, %v", name, got, err)
+		}
+	}
+	got, _, err := trail.List(ctx, pool, audit.Filter{Action: old.Action}, audit.Page{})
+	one("List by its action", got, err)
+	got, _, err = trail.ByActor(ctx, pool, old.Actor, audit.Page{})
+	one("ByActor", got, err)
+	got, _, err = trail.BySubject(ctx, pool, old.Subject, audit.Page{})
+	one("BySubject", got, err)
+	if _, ok := audit.LookupAction("order.retired"); ok {
+		t.Error("reading a line declared its action")
+	}
+
+	for name, change := range map[string]func(*audit.Record){
+		"all three":    func(r *audit.Record) { *r = old.Record },
+		"actor kind":   func(r *audit.Record) { r.Actor = old.Actor },
+		"action":       func(r *audit.Record) { r.Action = old.Action },
+		"subject type": func(r *audit.Record) { r.Subject = old.Subject },
+	} {
+		r := closeAccount
+		change(&r)
+		// A nil transaction: a refusal after it is used would panic.
+		if err := trail.Record(ctx, nil, r); err == nil || !strings.Contains(err.Error(), "isn't declared") {
+			t.Errorf("Record with an undeclared %s: %v", name, err)
+		}
+	}
+	// A line whose names are declared can be written again.
+	if err := inTx(t, pool, func(tx pgx.Tx) error { return trail.Record(ctx, tx, lines[0].Record) }); err != nil {
+		t.Errorf("Record of a line read back: %v", err)
 	}
 }

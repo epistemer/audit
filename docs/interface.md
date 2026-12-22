@@ -37,6 +37,7 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
    in `Before` or `After`. `Action`, the ids and `Reason` are stored as given.
    `New` refuses a second `WithPersonal`, so no field set replaces another.
 4. `Record` refuses a record with no actor kind, no action or no subject type,
+   with one this process doesn't declare (amendment 3),
    or with a string that isn't valid UTF-8 or holds a NUL byte, before it
    touches the transaction. An action, kind or type can only be made by its
    `Declare` function (which panics on a bad or repeated name), by `Lookup`
@@ -90,9 +91,28 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
    - `Actions`, `ActorKinds` and `SubjectTypes` list the declared names,
      sorted, for a staff page's filter. `Lookup` turns a name from outside
      the code (a query string) into a value only when it is declared; a
-     name that isn't comes back as the zero value with `false`.
+     name that isn't comes back with `false` (and, since amendment 3, as a
+     value `List` refuses).
    - A `Line` read from the trail keeps the name as stored, declared in
      this process or not, so an action an older release wrote still reads.
    - Each type has `MarshalText` and no `UnmarshalText`, so a `Line`
      encodes to JSON as the names, and only `Lookup` makes one from text.
    - `Schema` and the stored text are unchanged; no migration.
+
+3. **2026-12-22, names that aren't declared (part of the same breaking
+   v0.3.0).** The cross-model review of amendment 2 found that a `Line` read
+   from the trail carries its stored names, so its `Record` could be written
+   back with a name nobody declares, and that a `Lookup` whose `false` went
+   unchecked gave a filter `List` ignored. Defaults taken, listed for
+   epistemer:
+   - `Record` refuses an actor kind, action or subject type that isn't
+     declared in this process, before it touches the transaction. Reading is
+     unchanged: a `Line` keeps any stored name, and `List`, `ByActor` and
+     `BySubject` still find lines by one read from a `Line`.
+   - `Lookup` of a name that isn't declared still reports `false` with a
+     value whose `IsZero` is true, but `List` refuses that value instead of
+     reading it as a field left unset. `Lookup("")`, a filter left blank,
+     gives the zero value, which `List` ignores as before. No exported name
+     changes.
+   - `ByActor` refuses an actor with no kind and `BySubject` a subject with
+     no type, as `Record` and `List` do; they used to return no lines.
