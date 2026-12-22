@@ -5,7 +5,9 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-The next release is v0.4.0: it changes how a record's fields are written.
+## [0.4.0] - 2026-12-22
+
+It changes how a record's fields are written.
 
 ### Changed (breaking)
 - `Record.Before` and `Record.After` are `[]Detail`, not `map[string]string`,
@@ -79,7 +81,8 @@ The next release is v0.4.0: it changes how a record's fields are written.
 - The audit trail: `Schema`, `Trail` with `Record`, `Hash`, `BySubject` and
   `ByActor`, and the options `WithClock` and `WithPersonal` (neozp ADR 0003).
 
-[Unreleased]: https://github.com/epistemer/audit/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/epistemer/audit/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/epistemer/audit/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/epistemer/audit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/epistemer/audit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/epistemer/audit/releases/tag/v0.1.0

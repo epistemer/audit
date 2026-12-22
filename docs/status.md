@@ -91,7 +91,7 @@
    level. *Why nothing caught it:* CI ran each test once per process. *What
    catches it now:* CI runs them twice.
 
-## 2026-12-22: declared fields (next release, v0.4.0)
+## 2026-12-22: declared fields (v0.4.0)
 
 - epistemer approved issue #6: the fields of a change are declared, typed
   values (`DeclareField`, `DeclarePersonal`, `Field.Is`, `Detail`), and

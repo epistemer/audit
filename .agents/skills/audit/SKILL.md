@@ -5,7 +5,7 @@ description: How to use audit (github.com/epistemer/audit), neozp's append-only 
 
 # Using audit
 
-Written for the **next release, v0.4.0**: the locked interface plus amendments
+Written for **audit v0.4.0** (2026-12-22): the locked interface plus amendments
 1 to 4. v0.4.0 is breaking: the fields of a change are declared values, not
 the keys of a map, so the examples here don't compile on v0.3.0 (the table is
 unchanged; see "Upgrading from v0.3.0"). Look at the version in the app's
@@ -16,8 +16,8 @@ full contract (locked) and neozp ADR 0003 the design. audit imports no other
 neozp package, only `github.com/jackc/pgx/v5`, so it needs no other skill;
 load `auth` only for the approval adapter below, and `cfgx` for the key.
 
-Release tags this skill is written for: `v0.2.0`, `v0.3.0`. (CI wants every
-tag from this skill's first on that line; v0.4.0 joins it when it is tagged.)
+Release tags this skill is written for: `v0.2.0`, `v0.3.0`, `v0.4.0`. (CI wants
+every tag from this skill's first on that line.)
 
 ## The model
 

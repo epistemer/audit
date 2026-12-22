@@ -124,7 +124,7 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
    - `ByActor` refuses an actor with no kind and `BySubject` a subject with
      no type, as `Record` and `List` do; they used to return no lines.
 
-4. **2026-12-22, declared fields (breaking, the next release, v0.4.0).**
+4. **2026-12-22, declared fields (breaking, v0.4.0).**
    epistemer approved the proposal in issue #6: amendment 2 left the details of
    a line as text for both halves, so a misspelled field compiled, a misspelled
    personal one was stored in the clear, and a page couldn't tell an amount
