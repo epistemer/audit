@@ -7,28 +7,31 @@
 // package has no way to change or remove a line, and Schema's triggers
 // refuse one.
 //
-// A field that holds personal data is kept out of the trail in the clear: it
-// is stored as a keyed hash (WithPersonal), so the trail can be kept for
-// longer than the personal data it mentions.
+// A field that holds personal data (DeclarePersonal) is kept out of the trail
+// in the clear: it is stored as a keyed hash (WithPersonal), so the trail can
+// be kept for longer than the personal data it mentions.
 //
-// The actions, the kinds of actor and the types of record are declared
-// once, so a misspelled one is a compile error:
+// The actions, the kinds of actor, the types of record and the fields of a
+// change are declared once, so a misspelled one is a compile error, and so is
+// a value of the wrong type in a field:
 //
 //	var (
 //		Staff       = audit.DeclareActorKind("staff")
 //		Order       = audit.DeclareSubjectType("order")
 //		OrderCancel = audit.DeclareAction("order.cancel")
+//		State       = audit.DeclareField("state", OrderState.Text, ParseOrderState)
+//		Phone       = audit.DeclarePersonal("phone")
 //	)
 //
-//	trail, err := audit.New(audit.WithPersonal("k1", key, "phone", "email"))
+//	trail, err := audit.New(audit.WithPersonal("k1", key))
 //	…
 //	err = trail.Record(ctx, tx, audit.Record{
 //		Actor:   Staff.Of("42"),
 //		Action:  OrderCancel,
 //		Subject: Order.Of("7"),
-//		Before:  map[string]string{"state": "open"},
-//		After:   map[string]string{"state": "closed"},
-//		Reason:  "asked by the holder",
+//		Before:  []audit.Detail{State.Is(Paid)},
+//		After:   []audit.Detail{State.Is(Cancelled)},
+//		Reason:  "asked by the customer",
 //	})
 //
 // Other packages that change records in the app's transaction (a second
@@ -41,15 +44,13 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"strconv"
-	"unicode/utf8"
 )
 
 // Actor is who did something: its declared kind, such as staff, a customer,
@@ -70,21 +71,22 @@ type Subject struct {
 
 // Record is what an app writes: one thing done to one subject.
 //
-// Before and After are small maps of the fields that changed, as text, so a
-// decimal stays exact. Either may be nil: nil Before for a record created,
-// nil After for one removed, both nil for an act that changes no field
-// (a record opened by staff). Action, the ids and Reason are stored in the
-// clear: put no personal data in them.
+// Before and After are the few fields that changed, each made by its declared
+// Field's Is and given once; their order isn't kept. Either may be nil: nil
+// Before for a record created, nil After for one removed, both nil for an act
+// that changes no field (a record opened by staff). Action, the ids and
+// Reason are stored in the clear: put no personal data in them.
 type Record struct {
 	Actor   Actor
 	Action  Action // declared with DeclareAction
 	Subject Subject
-	Before  map[string]string
-	After   map[string]string
+	Before  []Detail
+	After   []Detail
 	Reason  string
 }
 
-// Line is a Record as the trail keeps it. Personal fields hold their hash.
+// Line is a Record as the trail keeps it. Before and After are sorted by the
+// fields' names, and personal fields hold their hash.
 type Line struct {
 	ID int64 // grows with each line written
 	At time.Time
@@ -94,22 +96,27 @@ type Line struct {
 // Trail writes and reads the trail. It holds no connection: each call takes
 // the transaction or the pool it runs on. It is safe for concurrent use.
 type Trail struct {
-	now      func() time.Time
-	keyID    string
-	key      []byte
-	personal map[string]bool
+	now   func() time.Time
+	keyID string
+	key   []byte
 }
 
 // Option configures New.
 type Option func(*Trail) error
 
-// New returns a Trail.
+// New returns a Trail. It refuses to make one without WithPersonal while a
+// personal field is declared, so make the trail when the app starts, after
+// the package-level declarations. Record refuses a personal field declared
+// later than a trail with no key.
 func New(opts ...Option) (*Trail, error) {
 	t := &Trail{}
 	for _, o := range opts {
 		if err := o(t); err != nil {
 			return nil, err
 		}
+	}
+	if names := personalFields(); t.key == nil && len(names) > 0 {
+		return nil, fmt.Errorf("audit: New needs WithPersonal: declared personal: %s", strings.Join(names, ", "))
 	}
 	return t, nil
 }
@@ -126,7 +133,7 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// WithPersonal names the fields of Before and After that hold personal data.
+// WithPersonal gives the key for the fields declared with DeclarePersonal.
 // Their values are stored as an HMAC-SHA-256 of the value under key, never in
 // the clear, written as keyID, a colon and the MAC in unpadded base64url.
 // Equal values give equal hashes, so a value can still be found (Hash), and
@@ -134,26 +141,26 @@ func WithClock(now func() time.Time) Option {
 //
 // key is at least 32 bytes, such as a cfgx Secret. keyID names it in each
 // hash, so a later key can be told apart from this one; it is not empty and
-// holds no colon. The key is never logged or stored.
+// holds no colon, no NUL and only valid UTF-8. The key is never logged or stored.
 //
-// New refuses a second WithPersonal: name every personal field in one.
-func WithPersonal(keyID string, key []byte, fields ...string) Option {
+// New refuses a second WithPersonal. It takes one while no personal field is
+// declared: Hash then still finds what an older release stored.
+func WithPersonal(keyID string, key []byte) Option {
 	return func(t *Trail) error {
 		switch {
 		case t.key != nil:
-			return errors.New("audit: WithPersonal given twice; name every personal field in one")
+			return errors.New("audit: WithPersonal given twice; a trail has one key")
 		case keyID == "" || strings.Contains(keyID, ":"):
 			return fmt.Errorf("audit: key id %q is empty or holds a colon", keyID)
 		case len(key) < 32:
 			return errors.New("audit: the personal-data key is shorter than 32 bytes")
-		case len(fields) == 0:
-			return errors.New("audit: WithPersonal names no field")
+		}
+		// It is part of every hash, so it reaches PostgreSQL after Record has
+		// checked the values.
+		if err := storable("key id", keyID); err != nil {
+			return fmt.Errorf("audit: %w", err)
 		}
 		t.keyID, t.key = keyID, append([]byte(nil), key...)
-		t.personal = make(map[string]bool, len(fields))
-		for _, f := range fields {
-			t.personal[f] = true
-		}
 		return nil
 	}
 }
@@ -175,9 +182,13 @@ func (t *Trail) Hash(value string) (string, error) {
 // Record adds r to the trail in tx, the transaction that makes the change r
 // describes. It refuses a record whose actor kind, action or subject type is
 // missing or isn't declared in this process (one copied from a Line that an
-// older release wrote, say), and one with a string that isn't valid UTF-8 or
-// holds a NUL byte, which PostgreSQL can't store; it refuses before it
-// touches tx.
+// older release wrote, say); one with a Detail that no declared field made, or
+// with the same field twice in Before or twice in After; and one with a string
+// that isn't valid UTF-8 or holds a NUL byte, which PostgreSQL can't store. It
+// refuses before it touches tx, and no error holds a field's text.
+//
+// A personal Detail read from the trail holds its hash, not its value, so
+// recording it again hashes the hash: give Is the value instead.
 func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 	switch {
 	case r.Actor.Kind.IsZero():
@@ -196,13 +207,13 @@ func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 	if err := r.storable(); err != nil {
 		return fmt.Errorf("audit: record %s: %w", r.Action, err)
 	}
-	before, err := t.encode(r.Before)
+	before, err := t.encode("Before", r.Before)
 	if err != nil {
-		return err
+		return fmt.Errorf("audit: record %s: %w", r.Action, err)
 	}
-	after, err := t.encode(r.After)
+	after, err := t.encode("After", r.After)
 	if err != nil {
-		return err
+		return fmt.Errorf("audit: record %s: %w", r.Action, err)
 	}
 	var at any
 	if t.now != nil {
@@ -218,59 +229,30 @@ func (t *Trail) Record(ctx context.Context, tx pgx.Tx, r Record) error {
 	return nil
 }
 
-// storable refuses a string PostgreSQL can't store as given: one that isn't
-// valid UTF-8 (JSON would replace its bytes without a word) or holds a NUL
-// (text refuses it and the caller's transaction would abort).
+// storable refuses a string PostgreSQL can't store as given.
 func (r Record) storable() error {
-	check := func(what, s string) error {
-		switch {
-		case !utf8.ValidString(s):
-			return fmt.Errorf("%s isn't valid UTF-8", what)
-		case strings.IndexByte(s, 0) >= 0:
-			return fmt.Errorf("%s holds a NUL byte", what)
-		}
-		return nil
-	}
 	for what, s := range map[string]string{
 		"the actor id": r.Actor.ID, "the subject id": r.Subject.ID, "the reason": r.Reason,
 	} {
-		if err := check(what, s); err != nil {
+		if err := storable(what, s); err != nil {
 			return err
-		}
-	}
-	for side, m := range map[string]map[string]string{"Before": r.Before, "After": r.After} {
-		for k, v := range m {
-			if err := check(side+"'s field name "+strconv.Quote(k), k); err != nil {
-				return err
-			}
-			if err := check(side+"["+strconv.Quote(k)+"]", v); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
 }
 
-// encode is the JSON of m with personal fields hashed, or nil for nil.
-func (t *Trail) encode(m map[string]string) ([]byte, error) {
-	if m == nil {
-		return nil, nil
+// storable refuses an s PostgreSQL can't store as given: one that isn't
+// valid UTF-8 (JSON would replace its bytes without a word) or holds a NUL
+// (text refuses it and the caller's transaction would abort). Its error names
+// what s is and never quotes it.
+func storable(what, s string) error {
+	switch {
+	case !utf8.ValidString(s):
+		return fmt.Errorf("%s isn't valid UTF-8", what)
+	case strings.IndexByte(s, 0) >= 0:
+		return fmt.Errorf("%s holds a NUL byte", what)
 	}
-	if len(t.personal) > 0 {
-		hashed := make(map[string]string, len(m))
-		for k, v := range m {
-			if t.personal[k] {
-				h, err := t.Hash(v)
-				if err != nil {
-					return nil, err
-				}
-				v = h
-			}
-			hashed[k] = v
-		}
-		m = hashed
-	}
-	return json.Marshal(m)
+	return nil
 }
 
 // Querier runs a query: a pgx.Tx, a *pgxpool.Pool or a *pgx.Conn.
@@ -425,8 +407,10 @@ func (t *Trail) page(ctx context.Context, q Querier, where []string, args []any,
 	}
 	lines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Line, error) {
 		var l Line
+		var before, after map[string]string
 		err := row.Scan(&l.ID, &l.At, &l.Actor.Kind.name, &l.Actor.ID, &l.Action.name,
-			&l.Subject.Type.name, &l.Subject.ID, &l.Before, &l.After, &l.Reason)
+			&l.Subject.Type.name, &l.Subject.ID, &before, &after, &l.Reason)
+		l.Before, l.After = decode(before), decode(after)
 		return l, err
 	})
 	if err != nil {
