@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -228,6 +229,27 @@ func TestValues(t *testing.T) {
 		}
 	}
 
+	// An app's own query reads what a Line has.
+	rows, err := pool.Query(ctx, `select before, after from audit_trail order by id desc`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; rows.Next(); i++ {
+		var before, after map[string]string
+		if err := rows.Scan(&before, &after); err != nil {
+			t.Fatal(err)
+		}
+		if got := audit.StoredDetails(before); !reflect.DeepEqual(got, lines[i].Before) {
+			t.Errorf("line %d: before %v, want %v", i, got, lines[i].Before)
+		}
+		if got := audit.StoredDetails(after); !reflect.DeepEqual(got, lines[i].After) {
+			t.Errorf("line %d: after %#v, want %#v", i, got, lines[i].After)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
 	// The line can't be written again while it holds a name not declared.
 	err = trail.Record(ctx, nil, lines[0].Record)
 	if err == nil || !strings.Contains(err.Error(), `"Old Name" isn't declared`) {
@@ -361,5 +383,32 @@ func TestDetailPrints(t *testing.T) {
 	}
 	if got := fmt.Sprintf("%v", bothField.Is("x")); got != "test.both:x" {
 		t.Errorf("%%v = %s", got)
+	}
+}
+
+// What an app read with its own query has what a Line has: the values, sorted,
+// and which of them are personal.
+func TestStoredDetails(t *testing.T) {
+	ds := audit.StoredDetails(map[string]string{"price": "7", "phone": "k1:x", "Old Name": "x"})
+	if len(ds) != 3 || ds[0].Name() != "Old Name" || ds[1].Name() != "phone" || ds[2].Value() != any(Cents(7)) {
+		t.Fatalf("details %v", ds)
+	}
+	for i, personal := range []bool{false, true, false} {
+		if ds[i].Personal() != personal {
+			t.Errorf("%s: personal is %v", ds[i].Name(), !personal)
+		}
+	}
+	if !Phone.Is("555123987").Personal() || Price.Is(7).Personal() || (audit.Detail{}).Personal() {
+		t.Error("a detail that Is made doesn't say whether it is personal")
+	}
+	if audit.StoredDetails(nil) != nil {
+		t.Error("nothing stored gives details")
+	}
+	if ds := audit.StoredDetails(map[string]string{}); ds == nil || len(ds) != 0 {
+		t.Errorf("an empty object gives %#v", ds)
+	}
+	// A stored name that isn't declared can't be recorded through it.
+	if err := newTrail(t).Record(t.Context(), nil, priceChange(ds[:1], nil)); err == nil {
+		t.Error("Record took a field that isn't declared")
 	}
 }

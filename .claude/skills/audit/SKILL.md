@@ -316,6 +316,12 @@ render(lines, next) // *next, with the same Filter, is the page after
 - A `Detail` prints (`%v`, a log line) as `limit:500`, and a personal one as
   `phone:(personal)`, so logging a `Record` shows no personal value. `Text`
   and `Value` of a detail that `Is` has just made do give it: don't log those.
+- A page that reads the trail with the app's own query (a view with joins, a
+  search, a total) passes the `before` and `after` it scanned into a
+  `map[string]string` to `audit.StoredDetails`, and gets the details a `Line`
+  has, with their `Value`. It isn't in v0.4.0.
+- `d.Personal()` says that a detail is of a personal field: show that it
+  changed, never its `Text`, which is a hash. It isn't in v0.4.0 either.
 - A `Detail` encodes to JSON as `{}`: build an API's answer from `Name` and
   `Text`.
 - Compare `l.Action == AccountClose`, never its `Name()` with a literal. A

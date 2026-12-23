@@ -5,6 +5,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `StoredDetails` gives the details of a line that the app read with its own
+  query, such as a view, with the `Value` that each declaration reads
+  (interface amendment 5).
+- `Detail.Personal` says that a detail is of a personal field, so a page can
+  show that it changed and not its hash.
+
 ## [0.4.0] - 2026-12-22
 
 It changes how a record's fields are written.
