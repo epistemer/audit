@@ -5,19 +5,19 @@ description: How to use audit (github.com/epistemer/audit), neozp's append-only 
 
 # Using audit
 
-Written for **audit v0.4.0** (2026-12-22): the locked interface plus amendments
-1 to 4. v0.4.0 is breaking: the fields of a change are declared values, not
+Written for **audit v0.5.0** (2026-12-23): the locked interface plus amendments
+1 to 5. v0.4.0 is breaking: the fields of a change are declared values, not
 the keys of a map, so the examples here don't compile on v0.3.0 (the table is
 unchanged; see "Upgrading from v0.3.0"). Look at the version in the app's
 go.mod: on v0.3.0 or older, upgrade first or go by that version's `go doc`;
-if it's newer than v0.4.0, read the repo's CHANGELOG.md.
+if it's newer than v0.5.0, read the repo's CHANGELOG.md.
 The source is https://github.com/epistemer/audit; docs/interface.md is the
 full contract (locked) and neozp ADR 0003 the design. audit imports no other
 neozp package, only `github.com/jackc/pgx/v5`, so it needs no other skill;
 load `auth` only for the approval adapter below, and `cfgx` for the key.
 
-Release tags this skill is written for: `v0.2.0`, `v0.3.0`, `v0.4.0`. (CI wants
-every tag from this skill's first on that line.)
+Release tags this skill is written for: `v0.2.0`, `v0.3.0`, `v0.4.0`, `v0.5.0`.
+(CI wants every tag from this skill's first on that line.)
 
 ## The model
 
@@ -316,6 +316,12 @@ render(lines, next) // *next, with the same Filter, is the page after
 - A `Detail` prints (`%v`, a log line) as `limit:500`, and a personal one as
   `phone:(personal)`, so logging a `Record` shows no personal value. `Text`
   and `Value` of a detail that `Is` has just made do give it: don't log those.
+- A page that reads the trail with the app's own query (a view with joins, a
+  search, a total) passes the `before` and `after` it scanned into a
+  `map[string]string` to `audit.StoredDetails`, and gets the details a `Line`
+  has, with their `Value`. It is new in v0.5.0.
+- `d.Personal()` says that a detail is of a personal field: show that it
+  changed, never its `Text`, which is a hash. New in v0.5.0 too.
 - A `Detail` encodes to JSON as `{}`: build an API's answer from `Name` and
   `Text`.
 - Compare `l.Action == AccountClose`, never its `Name()` with a literal. A

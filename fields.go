@@ -112,6 +112,11 @@ func (d Detail) Value() any {
 	return d.value
 }
 
+// Personal says whether the field is one that DeclarePersonal declared: read
+// from the trail, its Text and Value are a hash, which a page has nothing to
+// show of but that it changed.
+func (d Detail) Personal() bool { return d.personal != nil }
+
 // Format prints the name and the text, and never a personal field's text.
 func (d Detail) Format(s fmt.State, verb rune) {
 	text := d.text
@@ -166,6 +171,13 @@ func (t *Trail) encode(side string, ds []Detail) ([]byte, error) {
 	}
 	return json.Marshal(m)
 }
+
+// StoredDetails is the before or the after of a line that the app read with a
+// query of its own, such as a view that joins the trail with other tables: a
+// JSON object of text, which decodes to a map[string]string. It gives what a
+// Line has: Details sorted by name, each with the Value its declaration reads,
+// and nil for nil. BySubject, ByActor and List need none of it.
+func StoredDetails(stored map[string]string) []Detail { return decode(stored) }
 
 // decode is the stored fields as Details sorted by name, or nil for nil.
 func decode(m map[string]string) []Detail {

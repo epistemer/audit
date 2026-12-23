@@ -14,7 +14,8 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
 | `Action`, `ActorKind`, `SubjectType` | declared names (amendment 2): `DeclareAction`, `DeclareActorKind`, `DeclareSubjectType`; `Actions`, `ActorKinds`, `SubjectTypes`; `LookupAction`, `LookupActorKind`, `LookupSubjectType`; each has `Name`, `String`, `IsZero`, `MarshalText` |
 | `Actor{Kind ActorKind, ID}`, `Subject{Type SubjectType, ID}`, `ActorKind.Of(id)`, `SubjectType.Of(id)` | who did it and to what; ids are text, empty for the system or the whole app |
 | `Field[T]`, `DeclareField(name, text, parse)`, `DeclarePersonal(name)`, `Field.Is(v)` | a declared field of a change, holding a `T` (amendment 4); a personal one is a `Field[string]` |
-| `Detail`: `Name`, `Text`, `Value`, `Format` | one field of a change; `Value` is the `T` its declaration reads from the text; `Format` (fmt's) prints no personal value |
+| `Detail`: `Name`, `Text`, `Value`, `Personal`, `Format` | one field of a change; `Value` is the `T` its declaration reads from the text; `Personal` says that its field is a personal one; `Format` (fmt's) prints no personal value |
+| `StoredDetails(map[string]string)` | the details of a line that the app read with its own query (amendment 5) |
 | `Record` | actor, action, subject, `Before` and `After` (`[]Detail`, either may be nil), reason |
 | `Line` | a `Record` with its `ID` and `At`; its details are sorted by name |
 | `New(opts...)`, `Option` | a `Trail`; it holds no connection |
@@ -48,7 +49,8 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
    holds a NUL byte, before it touches the transaction. An action, kind or type can only be made by its
    `Declare` function (which panics on a bad or repeated name), by `Lookup`
    of a declared name, or by reading the trail, and a `Detail` only by a
-   declared field's `Is` or by reading the trail, so a misspelled one doesn't
+   declared field's `Is`, by reading the trail, or by `StoredDetails` from text
+   the app read from it, so a misspelled one doesn't
    compile.
 5. Pages, `List`'s included, are ordered by `ID`, newest first; `Limit` is 50 when zero or less
    and at most 500, and the next page carries the limit used. A line whose
@@ -153,3 +155,17 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
      hashed, as v0.3.0 did: `Record` can't tell a hash from a value.
    - A `Detail` encodes to JSON as `{}`, where the maps encoded as they were.
      A `MarshalJSON` would be a new exported name, so it waits for epistemer.
+
+5. **2026-12-23, `StoredDetails` and `Detail.Personal` (additive).** An app's
+   history page sorts, searches and joins the trail in a view of its own, which
+   `Schema`'s comment allows, and since amendment 4 only a `Line` had the
+   values that the declarations read: such a page showed an amount as its
+   stored digits. `StoredDetails` gives them for the text it read. `Personal`
+   replaces a second list of the personal names in the app, kept so that a page
+   shows no hash. Defaults taken, listed for epistemer:
+   - It takes the decoded object, as pgx scans the `jsonb`, and not its bytes,
+     so it has no error to return.
+   - It asks no `Trail`: what a declaration reads depends on none.
+   - The guarantees stay. A `Detail` it makes is one read from the trail, and
+     `Record` treats it as one: a name not declared is refused, and a personal
+     field's text is hashed.
