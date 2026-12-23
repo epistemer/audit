@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
+Additive: nothing to change in an app.
+
 ### Added
 - `StoredDetails` gives the details of a line that the app read with its own
   query, such as a view, with the `Value` that each declaration reads
@@ -94,7 +98,8 @@ It changes how a record's fields are written.
 - The audit trail: `Schema`, `Trail` with `Record`, `Hash`, `BySubject` and
   `ByActor`, and the options `WithClock` and `WithPersonal` (neozp ADR 0003).
 
-[Unreleased]: https://github.com/epistemer/audit/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/epistemer/audit/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/epistemer/audit/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/epistemer/audit/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/epistemer/audit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/epistemer/audit/compare/v0.1.0...v0.2.0

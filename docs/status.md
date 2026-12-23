@@ -130,7 +130,7 @@ stored text. It is checked where it is given now. The ids, the reason, the
 names and the values are the only other texts that are stored, and each has its
 check.
 
-## 2026-12-23: details from an app's own query
+## 2026-12-23: details from an app's own query (v0.5.0)
 
 - Added `StoredDetails` and `Detail.Personal` (interface amendment 5,
   additive). Found by the first app on v0.4.0: its history pages read the trail

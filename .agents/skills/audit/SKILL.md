@@ -16,8 +16,8 @@ full contract (locked) and neozp ADR 0003 the design. audit imports no other
 neozp package, only `github.com/jackc/pgx/v5`, so it needs no other skill;
 load `auth` only for the approval adapter below, and `cfgx` for the key.
 
-Release tags this skill is written for: `v0.2.0`, `v0.3.0`, `v0.4.0`. (CI wants
-every tag from this skill's first on that line.)
+Release tags this skill is written for: `v0.2.0`, `v0.3.0`, `v0.4.0`, `v0.5.0`.
+(CI wants every tag from this skill's first on that line.)
 
 ## The model
 
@@ -319,9 +319,9 @@ render(lines, next) // *next, with the same Filter, is the page after
 - A page that reads the trail with the app's own query (a view with joins, a
   search, a total) passes the `before` and `after` it scanned into a
   `map[string]string` to `audit.StoredDetails`, and gets the details a `Line`
-  has, with their `Value`. It isn't in v0.4.0.
+  has, with their `Value`. It is new in v0.5.0.
 - `d.Personal()` says that a detail is of a personal field: show that it
-  changed, never its `Text`, which is a hash. It isn't in v0.4.0 either.
+  changed, never its `Text`, which is a hash. New in v0.5.0 too.
 - A `Detail` encodes to JSON as `{}`: build an API's answer from `Name` and
   `Text`.
 - Compare `l.Action == AccountClose`, never its `Name()` with a literal. A
