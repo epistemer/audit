@@ -138,3 +138,19 @@ check.
   Amendment 4's tests read lines only through `BySubject`, `ByActor` and `List`.
 - Tested against PostgreSQL 16. Written by Claude: a cross-model review is owed
   before it merges.
+
+## 2026-12-25: a text that can't be stored is the typist's mistake
+
+- The error of a NUL byte, or of bytes that aren't UTF-8, in a reason, an id, a
+  detail or a filter has a kind now, "invalid". Found by ZaynPay.
+
+### Postmortem
+
+A form whose reason only the trail keeps answered 500 for a reason with a NUL
+byte in it, and nothing was changed. *How it got in:* `Record` was made to refuse
+such a string so that the caller's transaction isn't aborted, and its error was
+written like those of the app's own mistakes, which rightly are the server's
+fault. *Why nothing caught it:* the tests ask that the error is there and holds
+no text, and this package doesn't use `errors`, so nothing here said that kinds
+exist. *What catches it now:* `TestATextThatCantBeStoredIsInvalid`, for each
+place that takes a text.
