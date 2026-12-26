@@ -185,7 +185,9 @@ func (t *Trail) Hash(value string) (string, error) {
 // older release wrote, say); one with a Detail that no declared field made, or
 // with the same field twice in Before or twice in After; and one with a string
 // that isn't valid UTF-8 or holds a NUL byte, which PostgreSQL can't store. It
-// refuses before it touches tx, and no error holds a field's text.
+// refuses before it touches tx, and no error holds a field's text. The error of
+// such a string has the Kind "invalid", which github.com/epistemer/errors reads:
+// whoever typed it is asked for another. The others are the app's own mistakes.
 //
 // A personal Detail read from the trail holds its hash, not its value, so
 // recording it again hashes the hash: give Is the value instead.
@@ -248,12 +250,22 @@ func (r Record) storable() error {
 func storable(what, s string) error {
 	switch {
 	case !utf8.ValidString(s):
-		return fmt.Errorf("%s isn't valid UTF-8", what)
+		return badText(what + " isn't valid UTF-8")
 	case strings.IndexByte(s, 0) >= 0:
-		return fmt.Errorf("%s holds a NUL byte", what)
+		return badText(what + " holds a NUL byte")
 	}
 	return nil
 }
+
+// badText says that a text can't be stored. The text comes from whoever asks for
+// the change, such as a reason typed in a form, and not from the app.
+type badText string
+
+func (e badText) Error() string { return string(e) }
+
+// Kind is the kind that github.com/epistemer/errors reads: the input is wrong,
+// and nothing is wrong with the server.
+func (badText) Kind() string { return "invalid" }
 
 // Querier runs a query: a pgx.Tx, a *pgxpool.Pool or a *pgx.Conn.
 type Querier interface {
@@ -349,8 +361,8 @@ func (t *Trail) List(ctx context.Context, q Querier, f Filter, p Page) ([]Line, 
 	for what, s := range map[string]string{
 		"actor id": f.Actor.ID, "subject id": f.Subject.ID,
 	} {
-		if !utf8.ValidString(s) || strings.IndexByte(s, 0) >= 0 {
-			return nil, nil, fmt.Errorf("audit: a filter's %s isn't valid UTF-8 or holds a NUL byte", what)
+		if err := storable(what, s); err != nil {
+			return nil, nil, fmt.Errorf("audit: a filter's %w", err)
 		}
 	}
 	if !f.Actor.Kind.IsZero() {
