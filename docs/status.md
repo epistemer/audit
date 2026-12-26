@@ -9,7 +9,7 @@
   hashing, pages, the clock, refusals).
 - epistemer chose a new package, locked as drafted (ADR 0003 Q1, Q2), and
   created this repository.
-- zaynpay moved its stand-in audit table onto this package.
+- An app built on neozp records through this package.
 
 ## 2026-12-14
 
@@ -21,9 +21,9 @@
 
 ## 2026-12-16
 
-- Added `Filter` and `List` for a staff page of the whole trail (zaynpay's
-  `/admin/audit` filters by person, merchant, kind of record, record id and
-  date range, which `BySubject` and `ByActor` can't). Additive, recorded as
+- Added `Filter` and `List` for a staff page of the whole trail (such a page
+  filters by person, kind of record, record id and date range, which
+  `BySubject` and `ByActor` can't). Additive, recorded as
   interface amendment 1 with the defaults taken. `BySubject` and `ByActor`
   now share `List`'s query builder; their queries are unchanged. Tested
   against PostgreSQL 16. Written by Claude: a cross-model review is owed
@@ -133,8 +133,8 @@ check.
 ## 2026-12-23: details from an app's own query (v0.5.0)
 
 - Added `StoredDetails` and `Detail.Personal` (interface amendment 5,
-  additive). Found by the first app on v0.4.0: its history pages read the trail
-  through a view, to sort and search it, and had no way to the typed values.
+  additive). An app that reads the trail with a query of its own, to
+  sort and search it, had no way to the typed values.
   Amendment 4's tests read lines only through `BySubject`, `ByActor` and `List`.
 - Tested against PostgreSQL 16. Written by Claude: a cross-model review is owed
   before it merges.
