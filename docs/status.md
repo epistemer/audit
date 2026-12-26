@@ -142,7 +142,7 @@ check.
 ## 2026-12-25: a text that can't be stored is the typist's mistake
 
 - The error of a NUL byte, or of bytes that aren't UTF-8, in a reason, an id, a
-  detail or a filter has a kind now, "invalid". Found by ZaynPay.
+  detail or a filter has a kind now, "invalid".
 
 ### Postmortem
 

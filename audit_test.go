@@ -489,7 +489,7 @@ type kinded interface {
 
 // A text that can't be stored is a mistake of whoever typed it, wherever it is, and says
 // so to an app that answers by the kind of an error. What the app itself does wrong has
-// no kind (zaynpay's issue #713).
+// no kind.
 func TestATextThatCantBeStoredIsInvalid(t *testing.T) {
 	ctx, trail := t.Context(), newTrail(t)
 	for name, bad := range map[string]string{"a NUL": "a\x00b", "not UTF-8": "a\xffb"} {
