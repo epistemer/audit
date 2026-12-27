@@ -481,6 +481,43 @@ func TestList(t *testing.T) {
 	}
 }
 
+// kinded is what github.com/epistemer/errors reads a kind from.
+type kinded interface {
+	error
+	Kind() string
+}
+
+// A text that can't be stored is a mistake of whoever typed it, wherever it is, and says
+// so to an app that answers by the kind of an error. What the app itself does wrong has
+// no kind.
+func TestATextThatCantBeStoredIsInvalid(t *testing.T) {
+	ctx, trail := t.Context(), newTrail(t)
+	for name, bad := range map[string]string{"a NUL": "a\x00b", "not UTF-8": "a\xffb"} {
+		for where, change := range map[string]func(*audit.Record){
+			"the reason":     func(r *audit.Record) { r.Reason = bad },
+			"the actor id":   func(r *audit.Record) { r.Actor.ID = bad },
+			"the subject id": func(r *audit.Record) { r.Subject.ID = bad },
+			"a detail":       func(r *audit.Record) { r.After = []audit.Detail{Note.Is(bad)} },
+			"a personal one": func(r *audit.Record) { r.Before = []audit.Detail{Phone.Is(bad)} },
+		} {
+			r := closeAccount
+			change(&r)
+			err := trail.Record(ctx, nil, r)
+			if k, ok := errors.AsType[kinded](err); !ok || k.Kind() != "invalid" {
+				t.Errorf("%s in %s: %v has no kind", name, where, err)
+			}
+		}
+		_, _, err := trail.List(ctx, nil, audit.Filter{Actor: kStaff.Of(bad)}, audit.Page{})
+		if k, ok := errors.AsType[kinded](err); !ok || k.Kind() != "invalid" {
+			t.Errorf("%s in a filter: %v has no kind", name, err)
+		}
+	}
+	err := trail.Record(ctx, nil, audit.Record{})
+	if _, ok := errors.AsType[kinded](err); err == nil || ok {
+		t.Errorf("a record with nothing in it: %v", err)
+	}
+}
+
 func TestListRefusals(t *testing.T) {
 	ctx := context.Background()
 	trail := newTrail(t)

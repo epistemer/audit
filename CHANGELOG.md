@@ -5,6 +5,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- The error of a text that PostgreSQL can't store (a NUL byte, or bytes that
+  aren't UTF-8), in a `Record` or a `Filter`, has the kind "invalid" that
+  `github.com/epistemer/errors` reads. An app that answers by the kind of an
+  error gives 400 for a reason typed with such a byte, where it gave 500. No
+  exported name is new, and the package needs no new module.
+
 ## [0.5.0] - 2026-12-23
 
 Additive: nothing to change in an app.

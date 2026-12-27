@@ -46,7 +46,10 @@ with its interface locked (ADR 0003 Q1 and Q2) and created this repository.
    with one this process doesn't declare (amendment 3), with a `Detail` that
    no field declared in this process made, with one field twice in `Before` or
    twice in `After` (amendment 4), or with a string that isn't valid UTF-8 or
-   holds a NUL byte, before it touches the transaction. An action, kind or type can only be made by its
+   holds a NUL byte, before it touches the transaction. The error of such a
+   string has the kind "invalid" (`Kind() string`), which
+   `github.com/epistemer/errors` reads; the others are the app's own mistakes
+   and have none. An action, kind or type can only be made by its
    `Declare` function (which panics on a bad or repeated name), by `Lookup`
    of a declared name, or by reading the trail, and a `Detail` only by a
    declared field's `Is`, by reading the trail, or by `StoredDetails` from text
