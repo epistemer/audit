@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-27
+
 ### Changed
 - The error of a text that PostgreSQL can't store (a NUL byte, or bytes that
   aren't UTF-8), in a `Record` or a `Filter`, has the kind "invalid" that
@@ -105,7 +107,8 @@ It changes how a record's fields are written.
 - The audit trail: `Schema`, `Trail` with `Record`, `Hash`, `BySubject` and
   `ByActor`, and the options `WithClock` and `WithPersonal` (neozp ADR 0003).
 
-[Unreleased]: https://github.com/epistemer/audit/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/epistemer/audit/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/epistemer/audit/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/epistemer/audit/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/epistemer/audit/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/epistemer/audit/compare/v0.2.0...v0.3.0
