@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-27
+
 ### Changed
 - The error of a text that PostgreSQL can't store (a NUL byte, or bytes that
   aren't UTF-8), in a `Record` or a `Filter`, has the kind "invalid" that
